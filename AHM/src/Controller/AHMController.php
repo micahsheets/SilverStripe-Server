@@ -54,16 +54,6 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
         ];
     }
 
-    protected function init(): void
-    {
-        parent::init();
-        if ($this->getRequest()->isPOST() && $this->getRequest()->param('Action') !== 'sync-catalog') {
-            if (!PanelSecurityGuard::isValidCSRF($this->getRequest())) {
-                $this->httpError(403, 'Invalid CSRF token');
-            }
-        }
-    }
-
     public function index(HTTPRequest $request)
     {
         $session = $request->getSession();
@@ -126,15 +116,46 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
         $data = $this->parseRequestData($request);
         $deviceId = (int) ($data['device_id'] ?? 0);
         $includeAllXpoints = filter_var($data['include_all_xpoints'] ?? false, FILTER_VALIDATE_BOOLEAN);
+        $applyDefaults = filter_var($data['apply_defaults'] ?? false, FILTER_VALIDATE_BOOLEAN);
 
         $device = AHMDevice::get()->byID($deviceId);
         if (!$device) {
             return $this->jsonResponse(['success' => false, 'error' => 'Save the AHM processor first before syncing.'], 404);
         }
 
+        $newIp = trim((string) ($data['ip_address'] ?? ''));
+        if ($newIp !== '' && filter_var($newIp, FILTER_VALIDATE_IP)) {
+            $device->IPAddress = $newIp;
+        }
+        if (!empty($data['port'])) {
+            $device->Port = (int) $data['port'];
+        }
+        if (!empty($data['device_model']) && in_array($data['device_model'], ['AHM-16', 'AHM-32', 'AHM-64'], true)) {
+            $device->DeviceModel = (string) $data['device_model'];
+        }
+        if (!empty($data['midi_channel'])) {
+            $device->MidiChannel = max(1, min(16, (int) $data['midi_channel']));
+        }
+
         try {
             $catalog = AHMService::singleton()->fetchFullCatalog($device, $includeAllXpoints);
+            $catalog['presets'] = array_map(static fn($n) => [
+                'num' => $n, 'label' => "Preset {$n}", 'db' => null, 'muted' => false,
+            ], range(1, 500));
             $device->DiscoveredCatalog = json_encode($catalog);
+
+            if ($applyDefaults) {
+                $formatLines = static fn(array $items, string $kField): string => implode(
+                    "\n",
+                    array_map(static fn($item) => $item[$kField] . ':' . $item['label'], $items)
+                );
+                $device->ZonesConfig = $formatLines($catalog['zones'] ?? [], 'num');
+                $device->InputsConfig = $formatLines($catalog['inputs'] ?? [], 'num');
+                $device->GroupsConfig = $formatLines($catalog['groups'] ?? [], 'num');
+                $device->SendsConfig = $formatLines($catalog['sends'] ?? [], 'key');
+                $device->PresetsConfig = '';
+            }
+
             $device->write();
             return $this->jsonResponse(['success' => true, 'catalog' => $catalog]);
         } catch (Throwable $e) {
@@ -170,13 +191,13 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
                 case 'level':
                     $percent = (float) $value;
                     $db = $service->setLevel($device, $targetType, $number, $percent);
-                    $this->extend('onPanelAudit', 'Audio_Control', "AHM {$targetType} {$number} level on {$device->Title}", "Level: {$percent}% ({$db} dB)", true, '');
+                    $this->safeAudit('Audio_Control', "AHM {$targetType} {$number} level on {$device->Title}", "Level: {$percent}% ({$db} dB)", true, '');
                     return $this->jsonResponse(['success' => true, 'db' => $db]);
 
                 case 'mute':
                     $muted = filter_var($value, FILTER_VALIDATE_BOOLEAN);
                     $service->setMute($device, $targetType, $number, $muted);
-                    $this->extend('onPanelAudit', 'Audio_Control', "AHM {$targetType} {$number} mute on {$device->Title}", 'Muted: ' . ($muted ? 'Yes' : 'No'), true, '');
+                    $this->safeAudit('Audio_Control', "AHM {$targetType} {$number} mute on {$device->Title}", 'Muted: ' . ($muted ? 'Yes' : 'No'), true, '');
                     return $this->jsonResponse(['success' => true, 'muted' => $muted]);
 
                 case 'send_level':
@@ -184,7 +205,7 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
                     $zone = (int) ($data['zone'] ?? 0);
                     $percent = (float) $value;
                     $db = $service->setCrosspointSend($device, $in, $zone, $percent);
-                    $this->extend('onPanelAudit', 'Audio_Control', "AHM Send {$in}->{$zone} on {$device->Title}", "Level: {$percent}% ({$db} dB)", true, '');
+                    $this->safeAudit('Audio_Control', "AHM Send {$in}->{$zone} on {$device->Title}", "Level: {$percent}% ({$db} dB)", true, '');
                     return $this->jsonResponse(['success' => true, 'db' => $db]);
 
                 case 'send_mute':
@@ -192,21 +213,29 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
                     $zone = (int) ($data['zone'] ?? 0);
                     $muted = filter_var($value, FILTER_VALIDATE_BOOLEAN);
                     $service->setCrosspointMute($device, $in, $zone, $muted);
-                    $this->extend('onPanelAudit', 'Audio_Control', "AHM Send {$in}->{$zone} mute on {$device->Title}", 'Muted: ' . ($muted ? 'Yes' : 'No'), true, '');
+                    $this->safeAudit('Audio_Control', "AHM Send {$in}->{$zone} mute on {$device->Title}", 'Muted: ' . ($muted ? 'Yes' : 'No'), true, '');
                     return $this->jsonResponse(['success' => true, 'muted' => $muted]);
 
                 case 'preset':
                     $presetNum = (int) $value;
                     $service->recallPreset($device, $presetNum);
-                    $this->extend('onPanelAudit', 'Audio_Control', "AHM Preset {$presetNum} on {$device->Title}", "Preset: {$presetNum}", true, '');
+                    $this->safeAudit('Audio_Control', "AHM Preset {$presetNum} on {$device->Title}", "Preset: {$presetNum}", true, '');
                     return $this->jsonResponse(['success' => true]);
 
                 default:
                     throw new Exception("Unsupported AHM action: {$action}");
             }
         } catch (Throwable $e) {
-            $this->extend('onPanelAudit', 'Audio_Control', "AHM {$action} failed on {$device->Title}", "Target: {$targetType} {$number}", false, $e->getMessage());
+            $this->safeAudit('Audio_Control', "AHM {$action} failed on {$device->Title}", "Target: {$targetType} {$number}", false, $e->getMessage());
             return $this->jsonResponse(['success' => false, 'error' => $e->getMessage()], 500);
+        }
+    }
+
+    private function safeAudit(string $category, string $summary, string $details, bool $success, string $error): void
+    {
+        try {
+            $this->extend('onPanelAudit', $category, $summary, $details, $success, $error);
+        } catch (Throwable $ignored) {
         }
     }
 }

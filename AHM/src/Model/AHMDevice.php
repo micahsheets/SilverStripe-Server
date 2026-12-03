@@ -42,11 +42,11 @@ class AHMDevice extends DataObject
         'Port'          => 51325,
         'DeviceModel'   => 'AHM-16',
         'MidiChannel'   => 1,
-        'ZonesConfig'   => "1:Zone 1 (Main)\n2:Zone 2 (Lobby)",
-        'InputsConfig'  => "1:Pulpit Mic\n2:Handheld 1",
-        'GroupsConfig'  => "1:All Microphones",
-        'SendsConfig'   => "1>2:Pulpit Mic -> Lobby",
-        'PresetsConfig' => "1:Sunday Service\n2:Speech Only\n3:All Muted",
+        'ZonesConfig'   => '',
+        'InputsConfig'  => '',
+        'GroupsConfig'  => '',
+        'SendsConfig'   => '',
+        'PresetsConfig' => '',
         'Active'        => 1,
     ];
 

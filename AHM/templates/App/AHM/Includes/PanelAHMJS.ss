@@ -5,9 +5,8 @@
     const workspaceEl = document.getElementById('ahmWorkspace');
     const deviceTabsEl = document.getElementById('ahmDeviceTabs');
     const connDot = document.getElementById('ahmConnectionDot');
-    const modelBadge = document.getElementById('ahmModelBadge');
 
-    const state = { devices: [], activeLocationId: '0', activeDeviceId: 0, activeSection: 'all', activePresetNum: 0, isDragging: false, pollCount: 0 };
+    const state = { devices: [], activeLocationId: '0', activeDeviceId: 0, activeSection: 'all', activePresetNum: 0, isDragging: false, lockUntil: 0, pollCount: 0 };
 
     const showToast = (msg, isError = false) => {
         if (!toastEl) return;
@@ -19,14 +18,31 @@
     };
     const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const formatDb = (db) => { const n = Number(db); return n <= -85 ? '-∞ dB' : (n > 0 ? '+' : '') + n.toFixed(1) + ' dB'; };
+    const percentToDb = (pct) => { const m = Math.round((Math.max(0, Math.min(100, pct)) / 100) * 127); return m <= 0 ? -90 : (m >= 107 ? ((m - 107) / 20) * 10 : ((m - 107) / 107) * 70); };
+
+    function applyAhmViewMode(mode) {
+        const m = (mode === 'list') ? 'list' : 'grid';
+        localStorage.setItem('ahm_view_mode', m);
+        workspaceEl?.classList.toggle('is-list-view', m === 'list');
+        document.querySelectorAll('[data-view-mode]').forEach(b => b.classList.toggle('active', b.dataset.viewMode === m));
+    }
+
+    async function parseJsonSafe(res) {
+        const text = await res.text();
+        try {
+            return JSON.parse(text);
+        } catch (e) {
+            throw new Error(`HTTP ${res.status}: ${text.replace(/<[^>]*>/g, ' ').trim().slice(0, 120) || 'Invalid server response'}`);
+        }
+    }
 
     async function ahmPost(payload) {
-        const res = await fetch('/api/ahm/api', {
+        const res = await fetch('/panel/ahm/api', {
             method: 'POST', credentials: 'same-origin',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
             body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const data = await parseJsonSafe(res);
         if (!res.ok || !data.success) throw new Error(data.error || `HTTP ${res.status}`);
         return data;
     }
@@ -65,14 +81,12 @@
         const dev = getActiveDevice();
         if (!dev) {
             connDot.style.backgroundColor = '#94a3b8';
-            
             workspaceEl.innerHTML = `<div class="ahm-strip-card" style="text-align:center; padding:26px;"><p style="margin:0;">No active Allen &amp; Heath AHM processors configured for this room. Add one in <strong>/admin/ahm</strong>.</p></div>`;
             return;
         }
 
         state.activeDeviceId = dev.id;
         connDot.style.backgroundColor = dev.online ? '#22c55e' : '#ef4444';
-        
 
         const sections = [
             { id: 'all', label: 'All Controls' },
@@ -106,11 +120,12 @@
         workspaceEl.querySelectorAll('[data-sec]').forEach(btn => btn.addEventListener('click', () => { state.activeSection = btn.dataset.sec; renderWorkspace(); }));
         workspaceEl.querySelectorAll('[data-preset]').forEach(btn => btn.addEventListener('click', async () => {
             const presetNum = parseInt(btn.dataset.preset, 10);
+            state.lockUntil = Date.now() + 2000;
+            state.activePresetNum = presetNum;
+            renderWorkspace();
             try {
                 await ahmPost({ device_id: dev.id, action: 'preset', value: presetNum });
-                state.activePresetNum = presetNum;
                 showToast(`${dev.title}: Recalled "${btn.dataset.label}"`);
-                renderWorkspace();
                 setTimeout(() => loadAhmStatus(true), 300);
             } catch (e) { showToast(e.message, true); }
         }));
@@ -122,22 +137,53 @@
             const isSend = card.hasAttribute('data-send-key');
             let throttleTimer = null;
 
+            const updateLocalItem = (patch) => {
+                const listKey = isSend ? 'sends' : ({ zone: 'zones', input: 'inputs', group: 'groups' }[card.dataset.targetType]);
+                if (!listKey || !Array.isArray(dev[listKey])) return;
+                const item = isSend
+                    ? dev[listKey].find(x => x.key === card.dataset.sendKey)
+                    : dev[listKey].find(x => String(x.num) === String(card.dataset.num));
+                if (item) Object.assign(item, patch);
+            };
+
             const pushLevel = async (val) => {
+                state.lockUntil = Date.now() + 2000;
+                updateLocalItem({ percent: val, db: percentToDb(val) });
                 try {
                     const payload = isSend
                         ? { device_id: dev.id, action: 'send_level', input: parseInt(card.dataset.input, 10), zone: parseInt(card.dataset.zone, 10), value: val }
                         : { device_id: dev.id, action: 'level', target_type: card.dataset.targetType, number: parseInt(card.dataset.num, 10), value: val };
                     const resp = await ahmPost(payload);
                     if (dbEl && resp.db !== undefined) dbEl.textContent = formatDb(resp.db);
+                    updateLocalItem({ percent: val, db: resp.db });
                 } catch (e) { showToast(e.message, true); }
             };
 
-            slider.addEventListener('pointerdown', () => { state.isDragging = true; });
-            slider.addEventListener('input', () => { const v = parseInt(slider.value, 10); clearTimeout(throttleTimer); throttleTimer = setTimeout(() => pushLevel(v), 75); });
-            slider.addEventListener('change', () => { state.isDragging = false; clearTimeout(throttleTimer); pushLevel(parseInt(slider.value, 10)); });
+            const endDrag = () => { state.isDragging = false; };
+            slider.addEventListener('pointerdown', () => { state.isDragging = true; state.lockUntil = Date.now() + 2000; });
+            slider.addEventListener('pointerup', endDrag);
+            slider.addEventListener('pointercancel', endDrag);
+            slider.addEventListener('input', () => {
+                const v = parseInt(slider.value, 10);
+                state.lockUntil = Date.now() + 2000;
+                if (dbEl) dbEl.textContent = formatDb(percentToDb(v));
+                clearTimeout(throttleTimer);
+                throttleTimer = setTimeout(() => pushLevel(v), 75);
+            });
+            slider.addEventListener('change', () => {
+                state.isDragging = false;
+                state.lockUntil = Date.now() + 2000;
+                clearTimeout(throttleTimer);
+                pushLevel(parseInt(slider.value, 10));
+            });
 
             muteBtn.addEventListener('click', async () => {
-                const nextMuted = !muteBtn.classList.contains('is-muted');
+                const prevMuted = muteBtn.classList.contains('is-muted');
+                const nextMuted = !prevMuted;
+                state.lockUntil = Date.now() + 2000;
+                muteBtn.classList.toggle('is-muted', nextMuted);
+                muteBtn.textContent = nextMuted ? 'MUTED' : 'MUTE';
+                updateLocalItem({ muted: nextMuted });
                 try {
                     const payload = isSend
                         ? { device_id: dev.id, action: 'send_mute', input: parseInt(card.dataset.input, 10), zone: parseInt(card.dataset.zone, 10), value: nextMuted }
@@ -145,20 +191,28 @@
                     const resp = await ahmPost(payload);
                     muteBtn.classList.toggle('is-muted', !!resp.muted);
                     muteBtn.textContent = resp.muted ? 'MUTED' : 'MUTE';
-                } catch (e) { showToast(e.message, true); }
+                    updateLocalItem({ muted: !!resp.muted });
+                } catch (e) {
+                    muteBtn.classList.toggle('is-muted', prevMuted);
+                    muteBtn.textContent = prevMuted ? 'MUTED' : 'MUTE';
+                    updateLocalItem({ muted: prevMuted });
+                    showToast(e.message, true);
+                }
             });
         });
     }
 
     async function loadAhmStatus(forceNames = false) {
-        if (state.isDragging || document.hidden) return;
+        if (state.isDragging || Date.now() < state.lockUntil || document.hidden) return;
+        const reqStartedAt = Date.now();
         const includeNames = forceNames || (state.pollCount % 5 === 0);
         state.pollCount++;
         try {
-            const res = await fetch(includeNames ? '/api/ahm/status?names=1' : '/api/ahm/status', { credentials: 'same-origin' });
+            const res = await fetch(includeNames ? '/panel/ahm/status?names=1' : '/panel/ahm/status', { credentials: 'same-origin' });
             if (res.status === 401 || res.status === 403) return;
-            const data = await res.json();
+            const data = await parseJsonSafe(res);
             if (!data.success) throw new Error(data.error || 'Failed to load AHM status');
+            if (state.isDragging || state.lockUntil > reqStartedAt) return;
             state.devices = data.devices || [];
             renderWorkspace();
         } catch (e) { connDot.style.backgroundColor = '#ef4444'; }
@@ -169,36 +223,17 @@
         document.querySelectorAll('.unified-room-tabs .room-tab').forEach(b => b.classList.toggle('active', b === btn));
         renderWorkspace();
     }));
-    document.getElementById('btnRefreshAhm')?.addEventListener('click', async () => { await 
-    function applyAhmViewMode(mode) {
-        const m = (mode === 'list') ? 'list' : 'grid';
-        localStorage.setItem('ahm_view_mode', m);
-        workspaceEl?.classList.toggle('is-list-view', m === 'list');
-        document.querySelectorAll('[data-view-mode]').forEach(b => b.classList.toggle('active', b.dataset.viewMode === m));
-    }
-    document.querySelectorAll('[data-view-mode]').forEach(b => b.addEventListener('click', () => applyAhmViewMode(b.dataset.viewMode)));
-    applyAhmViewMode(localStorage.getItem('ahm_view_mode') || 'grid');
 
-    loadAhmStatus(true); showToast('Resynced AHM levels, mutes & channel names'); });
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) 
-    function applyAhmViewMode(mode) {
-        const m = (mode === 'list') ? 'list' : 'grid';
-        localStorage.setItem('ahm_view_mode', m);
-        workspaceEl?.classList.toggle('is-list-view', m === 'list');
-        document.querySelectorAll('[data-view-mode]').forEach(b => b.classList.toggle('active', b.dataset.viewMode === m));
-    }
-    document.querySelectorAll('[data-view-mode]').forEach(b => b.addEventListener('click', () => applyAhmViewMode(b.dataset.viewMode)));
-    applyAhmViewMode(localStorage.getItem('ahm_view_mode') || 'grid');
+    document.getElementById('btnRefreshAhm')?.addEventListener('click', async () => {
+        state.lockUntil = 0;
+        await loadAhmStatus(true);
+        showToast('Resynced AHM levels, mutes & channel names');
+    });
 
-    loadAhmStatus(true); });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) loadAhmStatus(true);
+    });
 
-    
-    function applyAhmViewMode(mode) {
-        const m = (mode === 'list') ? 'list' : 'grid';
-        localStorage.setItem('ahm_view_mode', m);
-        workspaceEl?.classList.toggle('is-list-view', m === 'list');
-        document.querySelectorAll('[data-view-mode]').forEach(b => b.classList.toggle('active', b.dataset.viewMode === m));
-    }
     document.querySelectorAll('[data-view-mode]').forEach(b => b.addEventListener('click', () => applyAhmViewMode(b.dataset.viewMode)));
     applyAhmViewMode(localStorage.getItem('ahm_view_mode') || 'grid');
 

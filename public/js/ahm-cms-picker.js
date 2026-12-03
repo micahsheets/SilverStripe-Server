@@ -131,21 +131,54 @@
                 syncBtn.disabled = true;
                 syncBtn.textContent = 'Querying AHM…';
                 try {
+                    const ipInput = document.querySelector('input[name="IPAddress"]');
+                    const portInput = document.querySelector('input[name="Port"]');
+                    const modelSelect = document.querySelector('select[name="DeviceModel"]');
+                    const midiInput = document.querySelector('input[name="MidiChannel"]');
+
                     const res = await fetch('/api/ahm/sync-catalog', {
                         method: 'POST',
                         credentials: 'same-origin',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ device_id: cfg.deviceId, include_all_xpoints: !!(allXpointsCb && allXpointsCb.checked) })
+                        body: JSON.stringify({
+                            device_id: cfg.deviceId,
+                            ip_address: ipInput ? ipInput.value.trim() : '',
+                            port: portInput ? parseInt(portInput.value, 10) || 51325 : 51325,
+                            device_model: modelSelect ? modelSelect.value : '',
+                            midi_channel: midiInput ? parseInt(midiInput.value, 10) || 1 : 1,
+                            include_all_xpoints: !!(allXpointsCb && allXpointsCb.checked),
+                            apply_defaults: true
+                        })
                     });
                     const data = await res.json();
                     if (!res.ok || !data.success) throw new Error(data.error || ('HTTP ' + res.status));
+
                     cfg.zones = data.catalog.zones || [];
                     cfg.inputs = data.catalog.inputs || [];
                     cfg.groups = data.catalog.groups || [];
                     cfg.sends = data.catalog.sends || [];
+                    if (data.catalog.presets && data.catalog.presets.length) {
+                        cfg.presets = data.catalog.presets;
+                    }
                     cfg.fetchedAt = data.catalog.fetchedAt || '';
-                    if (metaEl) metaEl.textContent = 'Synced live from AHM at ' + cfg.fetchedAt + ' — check the items you want and click Save.';
+
+                    // Apply synced AHM names & reset stale placeholder presets
+                    cfg.selectedZones = {};
+                    cfg.zones.forEach(z => { cfg.selectedZones[String(z.num)] = { num: z.num, label: z.label }; });
+                    cfg.selectedInputs = {};
+                    cfg.inputs.forEach(i => { cfg.selectedInputs[String(i.num)] = { num: i.num, label: i.label }; });
+                    cfg.selectedGroups = {};
+                    cfg.groups.forEach(g => { cfg.selectedGroups[String(g.num)] = { num: g.num, label: g.label }; });
+                    cfg.selectedSends = {};
+                    cfg.sends.forEach(s => { cfg.selectedSends[String(s.key)] = { key: s.key, input: s.input, zone: s.zone, label: s.label }; });
+                    cfg.selectedPresets = {};
+
                     renderAll();
+                    syncToHiddenFields();
+
+                    if (metaEl) {
+                        metaEl.textContent = 'Synced live from AHM at ' + cfg.fetchedAt + ' — loaded ' + cfg.inputs.length + ' inputs, ' + cfg.zones.length + ' zones, and ' + cfg.groups.length + ' groups from hardware (placeholder presets cleared).';
+                    }
                 } catch (e) {
                     alert('AHM Sync failed: ' + e.message);
                 } finally {
