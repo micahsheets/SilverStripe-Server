@@ -472,6 +472,14 @@
             const dtxControls = Array.from(main.querySelectorAll('.audio-controls')).find(el => el.offsetParent !== null);
             if (dtxControls) return dtxControls;
 
+            const ahmWorkspace = main.querySelector('#ahmWorkspace');
+            if (ahmWorkspace && ahmWorkspace.offsetParent !== null && ahmWorkspace.scrollHeight > ahmWorkspace.clientHeight + 4) {
+                return ahmWorkspace;
+            }
+
+            const ahmGrid = Array.from(main.querySelectorAll('.ahm-strips-grid')).find(el => el.offsetParent !== null && el.scrollHeight > el.clientHeight + 4);
+            if (ahmGrid) return ahmGrid;
+
             return null;
         }
 

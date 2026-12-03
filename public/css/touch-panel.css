@@ -2025,3 +2025,65 @@ body[data-theme="light"] .scroll-more-cue {
     background: #64748b !important;
     box-shadow: none !important;
 }
+
+/* === TOUCH LIST-MODE SCROLL & FADER PAN FIX === */
+body.audio-panel .room-tabs,
+body.audio-panel .unified-room-tabs,
+body.audio-panel .ahm-toolbar,
+body.audio-panel .ahm-subtabs {
+    flex: 0 0 auto !important;
+}
+
+body.audio-panel #ahmWorkspace,
+#ahmWorkspace {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    width: 100% !important;
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
+    overscroll-behavior-y: contain;
+    padding-bottom: 56px !important;
+    box-sizing: border-box !important;
+}
+
+body.audio-panel .p300-channels-grid,
+body.audio-panel .audio-controls {
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+    -webkit-overflow-scrolling: touch !important;
+    touch-action: pan-y !important;
+}
+
+#ahmWorkspace.is-list-view .ahm-strips-grid,
+.is-list-view .ahm-strips-grid,
+.is-list-view .p300-channels-grid,
+.is-list-view .channels-grid,
+.is-list-view .faders-list,
+.is-list-view .audio-list {
+    display: flex !important;
+    flex-direction: column !important;
+    flex-shrink: 0 !important;
+    width: 100% !important;
+    touch-action: pan-y !important;
+    -webkit-overflow-scrolling: touch !important;
+}
+
+#ahmWorkspace .ahm-strip-card,
+#ahmWorkspace .ahm-strip-top,
+#ahmWorkspace .ahm-fader-row,
+.is-list-view .ahm-strip-card,
+.is-list-view .ahm-fader-row {
+    flex-shrink: 0 !important;
+    touch-action: pan-y !important;
+}
+
+.scroll-more-cue {
+    z-index: 25 !important;
+}
+
+input[type="range"],
+.ahm-slider {
+    touch-action: pan-x;
+}
