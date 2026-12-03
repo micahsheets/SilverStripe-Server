@@ -453,7 +453,6 @@
 
 (function () {
     function initAudioScrollCue() {
-        if (!document.body.classList.contains('audio-panel')) return;
         const main = document.querySelector('.panel-main');
         if (!main) return;
 
@@ -465,20 +464,27 @@
             main.appendChild(cue);
         }
 
+        function isScrollable(el) {
+            if (!el || el.offsetParent === null) return false;
+            const style = window.getComputedStyle(el);
+            const canScrollY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+            return canScrollY && (el.scrollHeight - el.clientHeight) > 4;
+        }
+
         function getActiveScroller() {
             const p300Grid = main.querySelector('.p300-channels-grid');
-            if (p300Grid && p300Grid.offsetParent !== null) return p300Grid;
+            if (isScrollable(p300Grid)) return p300Grid;
 
-            const dtxControls = Array.from(main.querySelectorAll('.audio-controls')).find(el => el.offsetParent !== null);
+            const dtxControls = Array.from(main.querySelectorAll('.audio-controls')).find(isScrollable);
             if (dtxControls) return dtxControls;
 
             const ahmWorkspace = main.querySelector('#ahmWorkspace');
-            if (ahmWorkspace && ahmWorkspace.offsetParent !== null && ahmWorkspace.scrollHeight > ahmWorkspace.clientHeight + 4) {
-                return ahmWorkspace;
-            }
+            if (isScrollable(ahmWorkspace)) return ahmWorkspace;
 
-            const ahmGrid = Array.from(main.querySelectorAll('.ahm-strips-grid')).find(el => el.offsetParent !== null && el.scrollHeight > el.clientHeight + 4);
+            const ahmGrid = Array.from(main.querySelectorAll('.ahm-strips-grid')).find(isScrollable);
             if (ahmGrid) return ahmGrid;
+
+            if (isScrollable(main)) return main;
 
             return null;
         }
@@ -510,8 +516,18 @@
             mo.observe(main, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
         }
 
+        if (typeof ResizeObserver !== 'undefined') {
+            const ro = new ResizeObserver(() => {
+                requestAnimationFrame(updateCue);
+            });
+            ro.observe(main);
+            const ws = main.querySelector('#ahmWorkspace');
+            if (ws) ro.observe(ws);
+        }
+
         setTimeout(updateCue, 150);
         setTimeout(updateCue, 600);
+        setInterval(updateCue, 1200);
     }
 
     if (document.readyState === 'loading') {
