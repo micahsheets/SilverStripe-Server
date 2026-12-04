@@ -38,6 +38,15 @@
         .ahm-preset-btn { padding:14px; border-radius:14px; border:1px solid rgba(148,163,184,0.28); background:rgba(15,23,42,0.78); color:inherit; font-weight:700; font-size:0.95rem; text-align:left; cursor:pointer; transition:all 0.15s ease; }
         body[data-theme="light"] .ahm-preset-btn { background:rgba(255,255,255,0.92); }
         .ahm-preset-btn.active { border-color:#38bdf8; background:rgba(14,165,233,0.24); box-shadow:0 0 16px rgba(56,189,248,0.25); }
+        .ahm-button-row { display:flex; flex-wrap:nowrap; align-items:stretch; gap:10px; margin-bottom:18px; position:relative; }
+        .ahm-button-row > .ahm-preset-btn { flex:0 0 auto; min-width:155px; }
+        .ahm-new-snapshot-btn { flex:0 0 auto; min-width:170px; padding:14px 18px; font-size:0.96rem; font-weight:800; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; border-style:dashed; border-color:rgba(56,189,248,0.65); color:#38bdf8; }
+        .ahm-overflow-wrap { position:relative; flex:0 0 auto; display:none; }
+        .ahm-overflow-btn { height:100%; min-width:110px; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
+        .ahm-overflow-menu { display:none; position:absolute; right:0; top:calc(100% + 6px); z-index:60; min-width:230px; max-width:300px; max-height:320px; overflow-y:auto; padding:8px; border-radius:14px; border:1px solid rgba(148,163,184,0.35); background:rgba(15,23,42,0.97); box-shadow:0 14px 32px rgba(0,0,0,0.45); flex-direction:column; gap:8px; }
+        body[data-theme="light"] .ahm-overflow-menu { background:rgba(255,255,255,0.98); box-shadow:0 14px 32px rgba(15,23,42,0.18); }
+        .ahm-overflow-wrap.open .ahm-overflow-menu { display:flex; }
+        .ahm-overflow-menu .ahm-preset-btn { width:100%; min-width:0; }
         .ahm-strips-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(255px, 1fr)); gap:12px; }
         .ahm-strip-card { background:rgba(15,23,42,0.76); border:1px solid rgba(148,163,184,0.22); border-radius:16px; padding:14px; display:flex; flex-direction:column; gap:10px; }
         body[data-theme="light"] .ahm-strip-card { background:rgba(255,255,255,0.94); }

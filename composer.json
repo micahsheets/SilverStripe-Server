@@ -11,7 +11,8 @@
         "silverstripe/login-forms": "~6.2.1@stable",
         "silverstripe/htmleditor-tinymce": "~1.2.0@stable",
         "silverstripe/recipe-core": "^6.3",
-        "silverstripe/asset-admin": "^3.3"
+        "silverstripe/asset-admin": "^3.3",
+        "symbiote/silverstripe-gridfieldextensions": "^5.2"
     },
     "require-dev": {
         "phpunit/phpunit": "^11.3"

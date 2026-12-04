@@ -2,8 +2,8 @@
 
 namespace App\AHM\Model;
 
+use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\FieldList;
-use SilverStripe\Forms\NumericField;
 use SilverStripe\Forms\TextField;
 use SilverStripe\ORM\DataObject;
 
@@ -27,14 +27,14 @@ class AHMSnapshot extends DataObject
     private static array $summary_fields = [
         'Title'      => 'Snapshot Name',
         'LastEdited' => 'Last Saved',
-        'SortOrder'  => 'Order',
     ];
 
     public function getCMSFields(): FieldList
     {
         return FieldList::create(
             TextField::create('Title', 'Snapshot Name'),
-            NumericField::create('SortOrder', 'Sort Order')->setHTML5(true)
+            DropdownField::create('DeviceID', 'AHM Processor', AHMDevice::get()->map('ID', 'Title'))
+                ->setEmptyString('-- Select AHM Processor --')
         );
     }
 }

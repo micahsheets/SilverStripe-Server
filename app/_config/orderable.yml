@@ -1,0 +1,10 @@
+---
+Name: app-orderable-modeladmin
+---
+SilverStripe\Admin\ModelAdmin:
+  extensions:
+    - App\Extensions\OrderableModelAdminExtension
+
+SilverStripe\Admin\LeftAndMain:
+  extensions:
+    - App\Extensions\LeftAndMainMenuOrderExtension

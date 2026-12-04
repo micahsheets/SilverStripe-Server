@@ -16,6 +16,7 @@ use SilverStripe\Forms\Tab;
 use SilverStripe\Forms\TabSet;
 use SilverStripe\Forms\TextField;
 use SilverStripe\ORM\DataObject;
+use Symbiote\GridFieldExtensions\GridFieldOrderableRows;
 
 class AHMDevice extends DataObject
 {
@@ -119,12 +120,17 @@ class AHMDevice extends DataObject
 
         $pickerHtml = $this->buildPickerHtml($pickerPayload);
 
+        $snapshotsConfig = GridFieldConfig_RecordEditor::create();
+        if (class_exists(GridFieldOrderableRows::class)) {
+            $snapshotsConfig->addComponent(GridFieldOrderableRows::create('SortOrder'));
+        }
+
         $snapshotsField = $this->exists()
             ? GridField::create(
                 'Snapshots',
                 'Stored Snapshots',
                 $this->Snapshots(),
-                GridFieldConfig_RecordEditor::create()
+                $snapshotsConfig
             )
             : LiteralField::create(
                 'SnapshotsSaveNotice',
@@ -146,8 +152,7 @@ class AHMDevice extends DataObject
                     TextField::create('IPAddress', 'AHM Network IP Address'),
                     NumericField::create('Port', 'TCP Control Port (default 51325)')->setHTML5(true),
                     NumericField::create('MidiChannel', 'Base MIDI Channel (1-16)')->setHTML5(true),
-                    CheckboxField::create('Active', 'Active on Touch Panel'),
-                    NumericField::create('SortOrder', 'Sort Order')->setHTML5(true)
+                    CheckboxField::create('Active', 'Active on Touch Panel')
                 ),
                 Tab::create(
                     'Channels & Zones',

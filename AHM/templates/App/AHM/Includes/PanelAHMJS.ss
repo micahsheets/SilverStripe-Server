@@ -87,6 +87,57 @@
         </div>`;
     }
 
+    function layoutAhmOverflowRows() {
+        if (!workspaceEl) return;
+        workspaceEl.querySelectorAll('.ahm-button-row').forEach(row => {
+            const wrap = row.querySelector('.ahm-overflow-wrap');
+            const menu = wrap?.querySelector('.ahm-overflow-menu');
+            const moreBtn = wrap?.querySelector('.ahm-overflow-btn');
+            if (!wrap || !menu || !moreBtn) return;
+
+            while (menu.firstChild) row.insertBefore(menu.firstChild, wrap);
+            wrap.classList.remove('open');
+            wrap.style.display = 'none';
+            moreBtn.classList.remove('active');
+
+            const rowWidth = row.clientWidth;
+            if (rowWidth <= 0) return;
+
+            const gap = 10;
+            const pinned = Array.from(row.children).filter(el => el !== wrap && !el.classList.contains('ahm-overflow-item'));
+            const items = Array.from(row.children).filter(el => el.classList.contains('ahm-overflow-item'));
+            if (!items.length) return;
+
+            const pinnedWidth = pinned.reduce((sum, el) => sum + el.offsetWidth + gap, 0);
+            const totalItemsWidth = items.reduce((sum, el, idx) => sum + el.offsetWidth + (idx > 0 ? gap : 0), 0);
+            if (pinnedWidth + totalItemsWidth <= rowWidth) return;
+
+            wrap.style.display = 'block';
+            const moreWidth = moreBtn.offsetWidth || 110;
+            const available = rowWidth - pinnedWidth - moreWidth - gap;
+            let used = 0;
+            let overflowed = [];
+            items.forEach((el, idx) => {
+                const w = el.offsetWidth + (idx > 0 ? gap : 0);
+                if (overflowed.length === 0 && used + w <= available) {
+                    used += w;
+                } else {
+                    overflowed.push(el);
+                }
+            });
+
+            if (!overflowed.length) {
+                wrap.style.display = 'none';
+                return;
+            }
+            overflowed.forEach(el => menu.appendChild(el));
+            moreBtn.textContent = `More (${overflowed.length}) ▾`;
+            if (overflowed.some(el => el.classList.contains('active'))) {
+                moreBtn.classList.add('active');
+            }
+        });
+    }
+
     function renderWorkspace() {
         const visible = getVisibleDevices();
         deviceTabsEl.innerHTML = '';
@@ -136,17 +187,15 @@
         const snapshots = Array.isArray(dev.snapshots) ? dev.snapshots : [];
 
         if (showPresets) {
-            html += `<div class="ahm-section-title">AHM Presets / Scenes</div><div class="ahm-presets-grid">` +
-                dev.presets.map(p => `<button type="button" class="ahm-preset-btn ${state.activePresetNum === p.num ? 'active' : ''}" data-preset="${p.num}" data-label="${esc(p.label)}"><div style="font-size:0.72rem; opacity:0.65;">PRESET ${p.num}</div><div>${esc(p.label)}</div></button>`).join('') + `</div>`;
+            html += `<div class="ahm-section-title">AHM Presets / Scenes</div><div class="ahm-button-row" data-overflow-row="presets">` +
+                dev.presets.map(p => `<button type="button" class="ahm-preset-btn ahm-overflow-item ${state.activePresetNum === p.num ? 'active' : ''}" data-preset="${p.num}" data-label="${esc(p.label)}"><div style="font-size:0.72rem; opacity:0.65;">PRESET ${p.num}</div><div>${esc(p.label)}</div></button>`).join('') +
+                `<div class="ahm-overflow-wrap"><button type="button" class="ahm-preset-btn ahm-overflow-btn">More ▾</button><div class="ahm-overflow-menu"></div></div></div>`;
         }
         if (showSnapshots) {
-            html += `<div class="ahm-section-title" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
-                <span>Stored Snapshots</span>
-                <button type="button" class="nav-pill" id="btnSaveAhmSnapshot" style="padding:5px 12px; font-size:0.78rem;">+ New Snapshot</button>
-            </div>`;
-            if (snapshots.length) {
-                html += `<div class="ahm-presets-grid">` + snapshots.map(s => `
-                    <div class="ahm-preset-btn ${state.activeSnapshotId === s.id ? 'active' : ''}" data-snapshot-recall="${s.id}" data-label="${esc(s.title)}" style="display:flex; flex-direction:column; gap:8px;">
+            html += `<div class="ahm-section-title">Stored Snapshots</div><div class="ahm-button-row" data-overflow-row="snapshots">` +
+                `<button type="button" class="ahm-preset-btn ahm-new-snapshot-btn" id="btnSaveAhmSnapshot">+ New Snapshot</button>` +
+                snapshots.map(s => `
+                    <div class="ahm-preset-btn ahm-overflow-item ${state.activeSnapshotId === s.id ? 'active' : ''}" data-snapshot-recall="${s.id}" data-label="${esc(s.title)}" style="display:flex; flex-direction:column; gap:8px;">
                         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
                             <div>
                                 <div style="font-size:0.72rem; opacity:0.65;">SNAPSHOT</div>
@@ -157,10 +206,8 @@
                                 <button type="button" class="nav-pill" data-snapshot-delete="${s.id}" data-label="${esc(s.title)}" title="Delete snapshot" style="padding:3px 7px; font-size:0.7rem; border-color:rgba(239,68,68,0.5); color:#f87171;">×</button>
                             </div>
                         </div>
-                    </div>`).join('') + `</div>`;
-            } else {
-                html += `<div style="font-size:0.85rem; opacity:0.65; margin-bottom:14px;">No stored snapshots yet. Adjust your mix and tap <strong>+ New Snapshot</strong>.</div>`;
-            }
+                    </div>`).join('') +
+                `<div class="ahm-overflow-wrap"><button type="button" class="ahm-preset-btn ahm-overflow-btn">More ▾</button><div class="ahm-overflow-menu"></div></div></div>`;
         }
         if ((state.activeSection === 'all' || state.activeSection === 'xpoints') && xpoints.length) {
             html += `<div class="ahm-section-title">Crosspoints (Input → Zone)</div><div class="ahm-strips-grid">${xpoints.map(xp => renderStripCard(xp, xp.kind || 'crosspoint', xp.badge || 'X-Point')).join('')}</div>`;
@@ -251,6 +298,18 @@
                 await loadAhmStatus(false);
             } catch (e) { showToast(e.message, true); }
         }));
+
+        workspaceEl.querySelectorAll('.ahm-overflow-btn').forEach(btn => btn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const wrap = btn.closest('.ahm-overflow-wrap');
+            const willOpen = !wrap.classList.contains('open');
+            workspaceEl.querySelectorAll('.ahm-overflow-wrap.open').forEach(w => w.classList.remove('open'));
+            if (willOpen) {
+                wrap.classList.add('open');
+                state.lockUntil = Math.max(state.lockUntil, Date.now() + 5000);
+            }
+        }));
+        layoutAhmOverflowRows();
 
         workspaceEl.querySelectorAll('.ahm-strip-card').forEach(card => {
             const slider = card.querySelector('.ahm-slider');
@@ -352,6 +411,11 @@
 
     document.querySelectorAll('[data-view-mode]').forEach(b => b.addEventListener('click', () => applyAhmViewMode(b.dataset.viewMode)));
     applyAhmViewMode(localStorage.getItem('ahm_view_mode') || 'grid');
+
+    document.addEventListener('click', () => {
+        workspaceEl?.querySelectorAll('.ahm-overflow-wrap.open').forEach(w => w.classList.remove('open'));
+    });
+    window.addEventListener('resize', () => layoutAhmOverflowRows());
 
     loadAhmStatus(true);
     setInterval(() => loadAhmStatus(false), 3000);
