@@ -176,7 +176,14 @@
         }
 
         html += `</div>`;
+        const prevScrollTop = workspaceEl.querySelector('.ahm-controls')?.scrollTop || 0;
         workspaceEl.innerHTML = html;
+        const controlsEl = workspaceEl.querySelector('.ahm-controls');
+        if (controlsEl) {
+            if (prevScrollTop > 0) controlsEl.scrollTop = prevScrollTop;
+            controlsEl.addEventListener('scroll', () => { state.lockUntil = Math.max(state.lockUntil, Date.now() + 1200); }, { passive: true });
+            controlsEl.addEventListener('touchstart', () => { state.lockUntil = Math.max(state.lockUntil, Date.now() + 1500); }, { passive: true });
+        }
 
         workspaceEl.querySelectorAll('[data-sec]').forEach(btn => btn.addEventListener('click', () => { state.activeSection = btn.dataset.sec; renderWorkspace(); }));
         workspaceEl.querySelectorAll('[data-preset]').forEach(btn => btn.addEventListener('click', async () => {

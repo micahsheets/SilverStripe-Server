@@ -58,6 +58,10 @@
         #ahmWorkspace.is-list-view .ahm-strip-card { flex-direction:row; align-items:center; padding:10px 14px; gap:14px; border-radius:12px; }
         #ahmWorkspace.is-list-view .ahm-strip-top { flex:0 0 230px; align-items:center; }
         #ahmWorkspace.is-list-view .ahm-fader-row { flex:1; }
+        body.audio-panel { height: 100vh; height: 100dvh; overflow: hidden; }
+        body.audio-panel .panel-backdrop { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+        body.audio-panel .panel-header { flex: 0 0 auto; }
+        body.audio-panel .panel-main { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
         .ahm-toolbar, .ahm-subtabs { flex: 0 0 auto; }
         #ahmWorkspace { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
         .ahm-controls { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding-right: 6px; padding-bottom: 44px; }
