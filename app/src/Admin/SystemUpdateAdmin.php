@@ -90,7 +90,6 @@ class SystemUpdateAdmin extends LeftAndMain
         $tableDump = [];
 
         foreach ($tables as $lowerName => $actualTable) {
-            // Skip ephemeral audit/session logs if desired, keep all configuration & user tables
             $rows = [];
             $res = DB::query(sprintf('SELECT * FROM "%s"', str_replace('"', '""', $actualTable)));
             foreach ($res as $row) {
@@ -118,7 +117,6 @@ class SystemUpdateAdmin extends LeftAndMain
             json_encode($bundleMeta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
         );
 
-        // Include uploaded logos, backgrounds, and media from public/assets
         $assetsRoot = BASE_PATH . '/public/assets';
         if (is_dir($assetsRoot)) {
             $iterator = new \RecursiveIteratorIterator(
@@ -185,7 +183,6 @@ class SystemUpdateAdmin extends LeftAndMain
             return $this->jsonResponse(['success' => false, 'error' => 'Invalid site configuration format in site-config.json'], 400);
         }
 
-        // Validate paths before extracting assets
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $entry = $zip->getNameIndex($i);
             if (str_contains($entry, '..') || str_starts_with($entry, '/')) {
@@ -194,7 +191,6 @@ class SystemUpdateAdmin extends LeftAndMain
             }
         }
 
-        // 1. Extract uploaded assets into public/assets/
         $assetsRestored = 0;
         $assetsRoot = BASE_PATH . '/public/assets';
         if (!is_dir($assetsRoot)) {
@@ -228,12 +224,11 @@ class SystemUpdateAdmin extends LeftAndMain
         }
         $zip->close();
 
-        // 2. Ensure schema exists first, then restore all matching tables cleanly
         $tablesRestored = 0;
         $rowsRestored = 0;
         try {
             $conn = DB::get_conn();
-            $existingTables = $conn->tableList(); // lowercase => actual
+            $existingTables = $conn->tableList();
             $pdo = null;
             if (method_exists($conn, 'getConnector') && method_exists($conn->getConnector(), 'getPDO')) {
                 $pdo = $conn->getConnector()->getPDO();
@@ -249,7 +244,6 @@ class SystemUpdateAdmin extends LeftAndMain
                 $actualTable = $existingTables[$lower];
                 $quotedTable = '"' . str_replace('"', '""', $actualTable) . '"';
 
-                // Discover existing columns on target host so cross-version imports never fail on removed/added columns
                 $validCols = [];
                 $colRes = DB::query(sprintf('SHOW COLUMNS FROM %s', $quotedTable));
                 foreach ($colRes as $colInfo) {
@@ -304,7 +298,6 @@ class SystemUpdateAdmin extends LeftAndMain
             ], 500);
         }
 
-        // 3. Flush caches & OPcache
         if (function_exists('opcache_reset')) {
             @opcache_reset();
         }
@@ -368,6 +361,7 @@ class SystemUpdateAdmin extends LeftAndMain
 
         // 3. Extract entry-by-entry so we get exact diagnostics if any file is unwritable
         $written = 0;
+        $hookFile = null;
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $entry = $zip->getNameIndex($i);
             if ($entry === 'manifest.json') {
@@ -391,7 +385,11 @@ class SystemUpdateAdmin extends LeftAndMain
                 $zip->close();
                 return $this->jsonResponse(['success' => false, 'error' => "Permission denied writing: {$entry} (run chown/chmod for www-data on Pi)"], 500);
             }
-            $written++;
+            if ($entry === 'patch-post-install.sh' || $entry === 'patch-post-install.php') {
+                $hookFile = $dest;
+            } else {
+                $written++;
+            }
         }
         $zip->close();
 
@@ -401,6 +399,24 @@ class SystemUpdateAdmin extends LeftAndMain
             BASE_PATH . '/app/patch-manifest.json',
             json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n"
         );
+
+        // 3b. Run optional post-install script if included in the patch archive
+        $postInstallOutput = '';
+        if ($hookFile !== null && is_file($hookFile)) {
+            $hookResult = $this->runPostInstallHook($hookFile, $manifest);
+            @unlink($hookFile);
+            if (!$hookResult['ok']) {
+                return $this->jsonResponse([
+                    'success'           => false,
+                    'version'           => $manifest['version'] ?? 'unknown',
+                    'modules'           => $manifest['modules'] ?? [],
+                    'filesWritten'      => $written,
+                    'postInstallOutput' => $hookResult['output'],
+                    'error'             => 'Post-install script failed: ' . $hookResult['error'],
+                ], 500);
+            }
+            $postInstallOutput = $hookResult['output'];
+        }
 
         // Bump kiosk reload token so attached Raspberry Pi touchscreens auto-refresh immediately
         $varDir = BASE_PATH . '/var';
@@ -477,7 +493,7 @@ class SystemUpdateAdmin extends LeftAndMain
             }
         }
 
-        return $this->jsonResponse([
+        $payload = [
             'success'      => true,
             'version'      => $manifest['version'] ?? 'unknown',
             'created'      => $manifest['created'] ?? '',
@@ -485,7 +501,51 @@ class SystemUpdateAdmin extends LeftAndMain
             'modules'      => $manifest['modules'] ?? [],
             'filesWritten' => $written,
             'buildOutput'  => $buildLog !== '' ? $buildLog : 'Database schema and class manifest rebuilt.',
-        ], 200);
+        ];
+        if ($postInstallOutput !== '') {
+            $payload['postInstallOutput'] = $postInstallOutput;
+        }
+
+        return $this->jsonResponse($payload, 200);
+    }
+
+    /**
+     * Executes a root-level patch-post-install.sh or patch-post-install.php script from BASE_PATH.
+     */
+    private function runPostInstallHook(string $scriptPath, array $manifest): array
+    {
+        if (!function_exists('exec')) {
+            return ['ok' => false, 'output' => '', 'error' => 'PHP exec() is disabled on this host'];
+        }
+
+        $version = (string) ($manifest['version'] ?? 'unknown');
+        $modulesJson = json_encode(is_array($manifest['modules'] ?? null) ? $manifest['modules'] : []);
+        $envPrefix = sprintf(
+            'BASE_PATH=%s PATCH_VERSION=%s PATCH_MODULES=%s',
+            escapeshellarg(BASE_PATH),
+            escapeshellarg($version),
+            escapeshellarg((string) $modulesJson)
+        );
+
+        if (str_ends_with($scriptPath, '.php')) {
+            $phpCli = is_executable('/usr/local/bin/php') ? '/usr/local/bin/php' : (is_executable('/usr/bin/php') ? '/usr/bin/php' : PHP_BINARY);
+            $runner = sprintf('%s %s', escapeshellarg($phpCli), escapeshellarg($scriptPath));
+        } else {
+            @chmod($scriptPath, 0755);
+            $runner = sprintf('/bin/sh %s', escapeshellarg($scriptPath));
+        }
+
+        $cmd = sprintf('cd %s && %s %s 2>&1', escapeshellarg(BASE_PATH), $envPrefix, $runner);
+        $output = [];
+        $exitCode = 1;
+        @exec($cmd, $output, $exitCode);
+        $text = implode("\n", $output);
+
+        if ($exitCode !== 0) {
+            return ['ok' => false, 'output' => $text, 'error' => "Exit code {$exitCode}"];
+        }
+
+        return ['ok' => true, 'output' => $text !== '' ? $text : 'Post-install script completed.', 'error' => ''];
     }
 
     private function deleteDirectory(string $dir): void

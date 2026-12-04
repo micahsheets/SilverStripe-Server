@@ -2,7 +2,7 @@
 set -e
 
 zmodload zsh/zutil
-zparseopts -D -E v:=opt_version -version:=opt_version
+zparseopts -D -E v:=opt_version -version:=opt_version s:=opt_script -script:=opt_script
 
 BASE_VERSION="${opt_version[2]:-1.0}"
 JULIAN_SUFFIX=$(date +%y%j-%H%M%S)
@@ -76,11 +76,24 @@ printf '%s\n' "$MANIFEST_CONTENT" > app/patch-manifest.json
 # Dereference symlinks (-L) so public/_resources copies real files, never Mac symlinks
 rsync -aL --exclude='.DS_Store' app/ "$TMP_DIR/app/"
 cp composer.json composer.lock "$TMP_DIR/"
-rsync -aL --exclude='.DS_Store' --exclude='assets/' public/ "$TMP_DIR/public/"
+rsync -aL --copy-unsafe-links --exclude='.DS_Store' --exclude='assets/' public/ "$TMP_DIR/public/" || true
 
 for mod in "${SELECTED_MODULES[@]}"; do
   rsync -aL --exclude='.DS_Store' --exclude='.git/' "${mod}/" "$TMP_DIR/${mod}/"
 done
+
+POST_SCRIPT="${opt_script[2]:-}"
+if [[ -n "$POST_SCRIPT" ]]; then
+  if [[ ! -f "$POST_SCRIPT" ]]; then
+    echo "Error: Post-install script '$POST_SCRIPT' not found"
+    exit 1
+  fi
+  if [[ "$POST_SCRIPT" == *.php ]]; then
+    cp "$POST_SCRIPT" "$TMP_DIR/patch-post-install.php"
+  else
+    cp "$POST_SCRIPT" "$TMP_DIR/patch-post-install.sh"
+  fi
+fi
 
 (cd "$TMP_DIR" && zip -rq "$OLDPWD/$OUT" .)
 rm -rf "$TMP_DIR"

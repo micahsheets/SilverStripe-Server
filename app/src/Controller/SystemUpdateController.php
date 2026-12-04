@@ -5,9 +5,7 @@ namespace App\Controller;
 use SilverStripe\Control\Controller;
 use SilverStripe\Control\HTTPRequest;
 use SilverStripe\Control\HTTPResponse;
-use SilverStripe\Core\ClassInfo;
 use SilverStripe\Core\Environment;
-use SilverStripe\ORM\DB;
 use SilverStripe\ORM\DatabaseAdmin;
 use SilverStripe\Security\Permission;
 use SilverStripe\Security\Security;
@@ -70,6 +68,7 @@ class SystemUpdateController extends Controller
 
         // 2. Prevent path traversal attacks before extracting
         $filesWritten = 0;
+        $hasHook = false;
         for ($i = 0; $i < $zip->numFiles; $i++) {
             $entry = $zip->getNameIndex($i);
             if (str_contains($entry, '..') || str_starts_with($entry, '/')) {
@@ -77,7 +76,11 @@ class SystemUpdateController extends Controller
                 return $this->jsonResponse(['success' => false, 'error' => "Unsafe path in archive: {$entry}"], 400);
             }
             if (!str_ends_with($entry, '/') && $entry !== 'manifest.json') {
-                $filesWritten++;
+                if ($entry === 'patch-post-install.sh' || $entry === 'patch-post-install.php') {
+                    $hasHook = true;
+                } else {
+                    $filesWritten++;
+                }
             }
         }
 
@@ -90,6 +93,29 @@ class SystemUpdateController extends Controller
         }
 
         @unlink(BASE_PATH . '/manifest.json');
+
+        $postInstallOutput = '';
+        if ($hasHook) {
+            foreach (['patch-post-install.sh', 'patch-post-install.php'] as $candidateHook) {
+                $hookPath = BASE_PATH . '/' . $candidateHook;
+                if (is_file($hookPath)) {
+                    $hookResult = $this->runPostInstallHook($hookPath, $manifest);
+                    @unlink($hookPath);
+                    if (!$hookResult['ok']) {
+                        return $this->jsonResponse([
+                            'success'           => false,
+                            'version'           => $manifest['version'] ?? 'unknown',
+                            'modules'           => $manifest['modules'] ?? [],
+                            'filesWritten'      => $filesWritten,
+                            'postInstallOutput' => $hookResult['output'],
+                            'error'             => 'Post-install script failed: ' . $hookResult['error'],
+                        ], 500);
+                    }
+                    $postInstallOutput = $hookResult['output'];
+                    break;
+                }
+            }
+        }
 
         // 4. Reset PHP OPcache and clear SilverStripe cache directories
         if (function_exists('opcache_reset')) {
@@ -119,13 +145,54 @@ class SystemUpdateController extends Controller
             ], 500);
         }
 
-        return $this->jsonResponse([
+        $payload = [
             'success' => true,
             'version' => $manifest['version'] ?? 'unknown',
             'modules' => $manifest['modules'] ?? [],
             'filesWritten' => $filesWritten,
             'buildOutput' => $buildLog !== '' ? $buildLog : 'Database schema and manifest flushed.',
-        ], 200);
+        ];
+        if ($postInstallOutput !== '') {
+            $payload['postInstallOutput'] = $postInstallOutput;
+        }
+
+        return $this->jsonResponse($payload, 200);
+    }
+
+    private function runPostInstallHook(string $scriptPath, array $manifest): array
+    {
+        if (!function_exists('exec')) {
+            return ['ok' => false, 'output' => '', 'error' => 'PHP exec() is disabled on this host'];
+        }
+
+        $version = (string) ($manifest['version'] ?? 'unknown');
+        $modulesJson = json_encode(is_array($manifest['modules'] ?? null) ? $manifest['modules'] : []);
+        $envPrefix = sprintf(
+            'BASE_PATH=%s PATCH_VERSION=%s PATCH_MODULES=%s',
+            escapeshellarg(BASE_PATH),
+            escapeshellarg($version),
+            escapeshellarg((string) $modulesJson)
+        );
+
+        if (str_ends_with($scriptPath, '.php')) {
+            $phpCli = is_executable('/usr/local/bin/php') ? '/usr/local/bin/php' : (is_executable('/usr/bin/php') ? '/usr/bin/php' : PHP_BINARY);
+            $runner = sprintf('%s %s', escapeshellarg($phpCli), escapeshellarg($scriptPath));
+        } else {
+            @chmod($scriptPath, 0755);
+            $runner = sprintf('/bin/sh %s', escapeshellarg($scriptPath));
+        }
+
+        $cmd = sprintf('cd %s && %s %s 2>&1', escapeshellarg(BASE_PATH), $envPrefix, $runner);
+        $output = [];
+        $exitCode = 1;
+        @exec($cmd, $output, $exitCode);
+        $text = implode("\n", $output);
+
+        if ($exitCode !== 0) {
+            return ['ok' => false, 'output' => $text, 'error' => "Exit code {$exitCode}"];
+        }
+
+        return ['ok' => true, 'output' => $text !== '' ? $text : 'Post-install script completed.', 'error' => ''];
     }
 
     private function deleteDirectory(string $dir): void
