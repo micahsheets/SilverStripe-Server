@@ -58,6 +58,10 @@
         #ahmWorkspace.is-list-view .ahm-strip-card { flex-direction:row; align-items:center; padding:10px 14px; gap:14px; border-radius:12px; }
         #ahmWorkspace.is-list-view .ahm-strip-top { flex:0 0 230px; align-items:center; }
         #ahmWorkspace.is-list-view .ahm-fader-row { flex:1; }
+        .ahm-toolbar, .ahm-subtabs { flex: 0 0 auto; }
+        #ahmWorkspace { flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+        .ahm-controls { flex: 1 1 0%; min-height: 0; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding-right: 6px; padding-bottom: 44px; }
+        .ahm-slider { touch-action: pan-x; }
     </style>
 </head>
 <body class="audio-panel" data-theme="$PanelTheme" data-csrf="$SecurityID">
@@ -94,7 +98,6 @@
                     <button type="button" class="view-toggle-btn active" data-view-mode="grid">Grid</button>
                     <button type="button" class="view-toggle-btn" data-view-mode="list">List</button>
                 </div>
-                <button type="button" class="nav-pill" id="btnRefreshAhm">Sync Mixer</button>
             </div>
         </div>
         <div id="ahmWorkspace"></div>

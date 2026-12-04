@@ -49,7 +49,7 @@ class AHMService
                 $xpMessages[] = $this->buildCrosspointMuteGet($baseCh, $in - 1, $z - 1);
             }
         }
-        $xpRaw = $this->transactBatched($device, $xpMessages, 32, 45);
+        $xpRaw = $this->transactBatched($device, $xpMessages, 16, 75);
         $this->parseCrosspointReplies($xpRaw, $baseCh, $xpointLevels, $xpointMutes);
 
         $buildList = static function (int $limit, int $offset, string $prefix) use ($levels, $cachedLevels, $mutes, $cachedMutes, $names): array {
@@ -68,17 +68,21 @@ class AHMService
             return $out;
         };
 
+        $hasNonZeroXpoint = !empty(array_filter($xpointLevels, static fn($v) => $v > 0));
         $sends = [];
         for ($in = 1; $in <= $max; $in++) {
             $inLabel = $names['0:' . ($in - 1)] ?? "In {$in}";
             for ($z = 1; $z <= $max; $z++) {
                 $pairKey = ($in - 1) . ':' . ($z - 1);
                 $replied = isset($xpointLevels[$pairKey]) || isset($xpointMutes[$pairKey]);
+                if (!$replied) continue;
                 $muted = $xpointMutes[$pairKey] ?? false;
-                $assigned = $replied && !$muted;
+                $assigned = !$muted;
                 $midiVal = $xpointLevels[$pairKey] ?? 0;
-                if (!$includeAllCrosspoints && $midiVal === 0) continue;
-                if ($includeAllCrosspoints && !$replied) continue;
+                if (!$includeAllCrosspoints) {
+                    if ($hasNonZeroXpoint && $midiVal === 0) continue;
+                    if (!$hasNonZeroXpoint && !$assigned) continue;
+                }
                 $zoneLabel = $names['1:' . ($z - 1)] ?? "Zone {$z}";
                 $sends[] = [
                     'key' => "{$in}>{$z}", 'input' => $in, 'zone' => $z, 'label' => "{$inLabel} -> {$zoneLabel}",
@@ -131,18 +135,29 @@ class AHMService
         $stateCache = $this->loadStateCache($device);
         $cachedMutes = $stateCache['mutes'] ?? [];
         $cachedLevels = $stateCache['levels'] ?? [];
+        $cachedXpLevels = $stateCache['xpLevels'] ?? [];
+        $cachedXpMutes = $stateCache['xpMutes'] ?? [];
 
         $online = false;
         $parsedLevels = $parsedMutes = $parsedNames = $xpointLevels = $xpointMutes = [];
         try {
             $raw = $this->transactBatched($device, $messages, 16, $fetchNames ? 60 : 45);
-            $online = true;
-            [$parsedLevels, $parsedMutes, $parsedNames] = $this->parseMidiAndSysExReplies($raw, $baseCh);
-            $this->parseCrosspointReplies($raw, $baseCh, $xpointLevels, $xpointMutes);
-            if (!empty($parsedLevels) || !empty($parsedMutes)) {
-                $cachedLevels = array_merge($cachedLevels, $parsedLevels);
-                $cachedMutes = array_merge($cachedMutes, $parsedMutes);
-                $this->saveStateCache($device, ['levels' => $cachedLevels, 'mutes' => $cachedMutes]);
+            if (empty($messages) || $raw !== '') {
+                $online = true;
+                [$parsedLevels, $parsedMutes, $parsedNames] = $this->parseMidiAndSysExReplies($raw, $baseCh);
+                $this->parseCrosspointReplies($raw, $baseCh, $xpointLevels, $xpointMutes);
+                if (!empty($parsedLevels) || !empty($parsedMutes) || !empty($xpointLevels) || !empty($xpointMutes)) {
+                    $cachedLevels = array_merge($cachedLevels, $parsedLevels);
+                    $cachedMutes = array_merge($cachedMutes, $parsedMutes);
+                    $cachedXpLevels = array_merge($cachedXpLevels, $xpointLevels);
+                    $cachedXpMutes = array_merge($cachedXpMutes, $xpointMutes);
+                    $this->saveStateCache($device, [
+                        'levels'   => $cachedLevels,
+                        'mutes'    => $cachedMutes,
+                        'xpLevels' => $cachedXpLevels,
+                        'xpMutes'  => $cachedXpMutes,
+                    ]);
+                }
             }
         } catch (RuntimeException $e) {
             $online = false;
@@ -172,8 +187,8 @@ class AHMService
             $inIdx = $s['input'] - 1;
             $zIdx = $s['zone'] - 1;
             $pairKey = "{$inIdx}:{$zIdx}";
-            $midiVal = $xpointLevels[$pairKey] ?? 0;
-            $muted = $xpointMutes[$pairKey] ?? false;
+            $midiVal = $xpointLevels[$pairKey] ?? ($online ? 0 : ($cachedXpLevels[$pairKey] ?? 0));
+            $muted = $xpointMutes[$pairKey] ?? ($online ? false : ($cachedXpMutes[$pairKey] ?? false));
             $cfgLabel = trim((string) $s['label']);
             $liveLabel = $cfgLabel;
             if (($cfgLabel === '' || $cfgLabel === "In {$s['input']} -> Zone {$s['zone']}") && (!empty($parsedNames["0:{$inIdx}"]) || !empty($parsedNames["1:{$zIdx}"]))) {
@@ -198,11 +213,15 @@ class AHMService
         $midiCh = ($this->getBaseChannel($device) + $offset) & 0x0F;
         $chByte = max(0, min(127, $number - 1));
         $midiVal = self::percentToMidi($percent);
-        $this->transact($device, pack('CCCCCCCCC', 0xB0 | $midiCh, 0x63, $chByte, 0xB0 | $midiCh, 0x62, 0x17, 0xB0 | $midiCh, 0x06, $midiVal), 65);
 
         $state = $this->loadStateCache($device);
         $state['levels']["{$offset}:{$chByte}"] = $midiVal;
         $this->saveStateCache($device, $state);
+
+        try {
+            $this->transact($device, pack('CCCCCCCCC', 0xB0 | $midiCh, 0x63, $chByte, 0xB0 | $midiCh, 0x62, 0x17, 0xB0 | $midiCh, 0x06, $midiVal), 65);
+        } catch (RuntimeException $ignored) {
+        }
 
         return round(self::midiToDecibels($midiVal), 1);
     }
@@ -212,33 +231,58 @@ class AHMService
         $offset = $this->typeToChannelOffset($targetType);
         $midiCh = ($this->getBaseChannel($device) + $offset) & 0x0F;
         $chByte = max(0, min(127, $number - 1));
-        $this->transact($device, pack('CCCCCC', 0x90 | $midiCh, $chByte, $muted ? 0x7F : 0x3F, 0x90 | $midiCh, $chByte, 0x00), 65);
 
         $state = $this->loadStateCache($device);
         $state['mutes']["{$offset}:{$chByte}"] = $muted;
         $this->saveStateCache($device, $state);
+
+        try {
+            $this->transact($device, pack('CCCCCC', 0x90 | $midiCh, $chByte, $muted ? 0x7F : 0x3F, 0x90 | $midiCh, $chByte, 0x00), 65);
+        } catch (RuntimeException $ignored) {
+        }
     }
 
     public function setCrosspointSend(AHMDevice $device, int $inputNum, int $zoneNum, float $percent): float
     {
         $baseCh = $this->getBaseChannel($device);
+        $inIdx = max(0, min(63, $inputNum - 1));
+        $zIdx = max(0, min(63, $zoneNum - 1));
         $midiVal = self::percentToMidi($percent);
-        $this->transact(
-            $device,
-            $this->buildSysEx($baseCh & 0x0F, 0x02, max(0, min(63, $inputNum - 1)), ($baseCh + 1) & 0x0F, max(0, min(63, $zoneNum - 1)), $midiVal),
-            35
-        );
+
+        $state = $this->loadStateCache($device);
+        $state['xpLevels']["{$inIdx}:{$zIdx}"] = $midiVal;
+        $this->saveStateCache($device, $state);
+
+        try {
+            $this->transact(
+                $device,
+                $this->buildSysEx($baseCh & 0x0F, 0x02, $inIdx, ($baseCh + 1) & 0x0F, $zIdx, $midiVal),
+                35
+            );
+        } catch (RuntimeException $ignored) {
+        }
+
         return round(self::midiToDecibels($midiVal), 1);
     }
 
     public function setCrosspointMute(AHMDevice $device, int $inputNum, int $zoneNum, bool $muted): void
     {
         $baseCh = $this->getBaseChannel($device);
-        $this->transact(
-            $device,
-            $this->buildSysEx($baseCh & 0x0F, 0x03, max(0, min(63, $inputNum - 1)), ($baseCh + 1) & 0x0F, max(0, min(63, $zoneNum - 1)), $muted ? 0x7F : 0x3F),
-            35
-        );
+        $inIdx = max(0, min(63, $inputNum - 1));
+        $zIdx = max(0, min(63, $zoneNum - 1));
+
+        $state = $this->loadStateCache($device);
+        $state['xpMutes']["{$inIdx}:{$zIdx}"] = $muted;
+        $this->saveStateCache($device, $state);
+
+        try {
+            $this->transact(
+                $device,
+                $this->buildSysEx($baseCh & 0x0F, 0x03, $inIdx, ($baseCh + 1) & 0x0F, $zIdx, $muted ? 0x7F : 0x3F),
+                35
+            );
+        } catch (RuntimeException $ignored) {
+        }
     }
 
     public function recallPreset(AHMDevice $device, int $presetNumber): void
@@ -248,13 +292,124 @@ class AHMService
         $this->transact($device, pack('CCCCC', 0xB0 | $baseCh, 0x00, (int) floor($zeroIdx / 128), 0xC0 | $baseCh, $zeroIdx % 128), 80);
     }
 
+    public function captureSnapshot(AHMDevice $device): array
+    {
+        $state = $this->getDeviceState($device, false);
+        $extract = static fn(array $items): array => array_map(static fn(array $item): array => [
+            'num'     => (int) $item['num'],
+            'percent' => (float) $item['percent'],
+            'muted'   => (bool) $item['muted'],
+        ], $items);
+
+        $sends = array_map(static fn(array $s): array => [
+            'input'   => (int) $s['input'],
+            'zone'    => (int) $s['zone'],
+            'percent' => (float) $s['percent'],
+            'muted'   => (bool) $s['muted'],
+        ], $state['sends'] ?? []);
+
+        return [
+            'capturedAt' => date('Y-m-d H:i:s'),
+            'zones'      => $extract($state['zones'] ?? []),
+            'inputs'     => $extract($state['inputs'] ?? []),
+            'groups'     => $extract($state['groups'] ?? []),
+            'sends'      => $sends,
+        ];
+    }
+
+    public function applySnapshot(AHMDevice $device, array $payload): void
+    {
+        $baseCh = $this->getBaseChannel($device);
+        $messages = [];
+        $cache = $this->loadStateCache($device);
+
+        $map = ['zones' => 1, 'inputs' => 0, 'groups' => 2];
+        foreach ($map as $key => $offset) {
+            $midiCh = ($baseCh + $offset) & 0x0F;
+            foreach ($payload[$key] ?? [] as $item) {
+                $num = (int) ($item['num'] ?? 0);
+                if ($num < 1) {
+                    continue;
+                }
+                $chByte = max(0, min(127, $num - 1));
+                $midiVal = self::percentToMidi((float) ($item['percent'] ?? 0));
+                $muted = (bool) ($item['muted'] ?? false);
+
+                $messages[] = pack('CCCCCCCCC', 0xB0 | $midiCh, 0x63, $chByte, 0xB0 | $midiCh, 0x62, 0x17, 0xB0 | $midiCh, 0x06, $midiVal);
+                $messages[] = pack('CCCCCC', 0x90 | $midiCh, $chByte, $muted ? 0x7F : 0x3F, 0x90 | $midiCh, $chByte, 0x00);
+
+                $cache['levels']["{$offset}:{$chByte}"] = $midiVal;
+                $cache['mutes']["{$offset}:{$chByte}"] = $muted;
+            }
+        }
+
+        foreach ($payload['sends'] ?? [] as $s) {
+            $in = (int) ($s['input'] ?? 0);
+            $zone = (int) ($s['zone'] ?? 0);
+            if ($in < 1 || $zone < 1) {
+                continue;
+            }
+            $inIdx = max(0, min(63, $in - 1));
+            $zoneIdx = max(0, min(63, $zone - 1));
+            $midiVal = self::percentToMidi((float) ($s['percent'] ?? 0));
+            $muted = (bool) ($s['muted'] ?? false);
+
+            $messages[] = $this->buildSysEx($baseCh & 0x0F, 0x02, $inIdx, ($baseCh + 1) & 0x0F, $zoneIdx, $midiVal);
+            $messages[] = $this->buildSysEx($baseCh & 0x0F, 0x03, $inIdx, ($baseCh + 1) & 0x0F, $zoneIdx, $muted ? 0x7F : 0x3F);
+
+            $cache['xpLevels']["{$inIdx}:{$zoneIdx}"] = $midiVal;
+            $cache['xpMutes']["{$inIdx}:{$zoneIdx}"] = $muted;
+        }
+
+        $this->saveStateCache($device, $cache);
+
+        if (!empty($messages)) {
+            try {
+                $this->transactBatched($device, $messages, 16, 45);
+            } catch (RuntimeException $ignored) {
+            }
+        }
+    }
+
     public static function percentToMidi(float $percent): int { return (int) round((max(0.0, min(100.0, $percent)) / 100.0) * 127.0); }
     public static function midiToPercent(int $midi): int { return (int) round((max(0, min(127, $midi)) / 127.0) * 100.0); }
-    public static function midiToDecibels(int $midi): float { return $midi <= 0 ? -90.0 : ($midi >= 107 ? (($midi - 107) / 20.0) * 10.0 : (($midi - 107) / 107.0) * 70.0); }
-
-    private function buildSysEx(int ...$body): string
+    public static function midiToDecibels(int $midi): float
     {
-        return pack('C*', ...[0xF0, 0x00, 0x00, 0x1A, 0x50, 0x12, 0x01, 0x00, ...$body, 0xF7]);
+        if ($midi <= 0) {
+            return -90.0;
+        }
+        $rawDb = $midi >= 107
+            ? (($midi - 107) / 20.0) * 10.0
+            : (($midi - 107) / 107.0) * 70.0;
+        return self::calibratePanelDbToAhm($rawDb);
+    }
+
+    public static function calibratePanelDbToAhm(float $panelDb): float
+    {
+        if ($panelDb <= -85.0) {
+            return -90.0;
+        }
+        if ($panelDb <= -69.4) {
+            $ahm = -59.0 + (($panelDb - (-69.4)) / (-58.9 - (-69.4))) * (-40.0 - (-59.0));
+            return max(-90.0, $ahm);
+        }
+        if ($panelDb <= -58.9) {
+            return -40.0 + (($panelDb - (-58.9)) / (-1.3 - (-58.9))) * (0.0 - (-40.0));
+        }
+        if ($panelDb <= -1.3) {
+            return 0.0 + (($panelDb - (-1.3)) / (10.0 - (-1.3))) * (10.0 - 0.0);
+        }
+        return min(10.0, $panelDb);
+    }
+
+    private function buildSysEx(int ...$bytes): string
+    {
+        $packet = [0xF0, 0x00, 0x00, 0x1A, 0x50, 0x12, 0x01, 0x00];
+        foreach ($bytes as $b) {
+            $packet[] = $b & 0x7F;
+        }
+        $packet[] = 0xF7;
+        return pack('C*', ...$packet);
     }
 
     private function buildLevelGet(int $baseCh, int $offset, int $chIdx): string
@@ -291,15 +446,25 @@ class AHMService
     {
         $path = $this->getStateCachePath($device);
         if (!is_file($path)) {
-            return ['levels' => [], 'mutes' => []];
+            return ['levels' => [], 'mutes' => [], 'xpLevels' => [], 'xpMutes' => []];
         }
         $data = json_decode((string) @file_get_contents($path), true);
-        return is_array($data) ? $data : ['levels' => [], 'mutes' => []];
+        if (!is_array($data)) {
+            return ['levels' => [], 'mutes' => [], 'xpLevels' => [], 'xpMutes' => []];
+        }
+        return [
+            'levels'   => is_array($data['levels'] ?? null) ? $data['levels'] : [],
+            'mutes'    => is_array($data['mutes'] ?? null) ? $data['mutes'] : [],
+            'xpLevels' => is_array($data['xpLevels'] ?? null) ? $data['xpLevels'] : [],
+            'xpMutes'  => is_array($data['xpMutes'] ?? null) ? $data['xpMutes'] : [],
+        ];
     }
 
     private function saveStateCache(AHMDevice $device, array $state): void
     {
-        @file_put_contents($this->getStateCachePath($device), json_encode($state), LOCK_EX);
+        $path = $this->getStateCachePath($device);
+        @file_put_contents($path, json_encode($state), LOCK_EX);
+        @chmod($path, 0666);
     }
 
     private function parseMidiAndSysExReplies(string $raw, int $baseCh): array
@@ -396,11 +561,6 @@ class AHMService
 
     private function getBaseChannel(AHMDevice $device): int { return max(0, min(15, ((int) ($device->MidiChannel ?: 1)) - 1)); }
 
-    /**
-     * Opens a non-blocking TCP control socket to the AHM processor.
-     *
-     * @return resource
-     */
     private function openSocket(AHMDevice $device)
     {
         $ip = trim((string) $device->IPAddress);
@@ -416,11 +576,6 @@ class AHMService
         return $fp;
     }
 
-    /**
-     * Reads available TCP reply bytes until either maxWaitMs expires or idleGapMs passes after data arrives.
-     *
-     * @param resource $fp
-     */
     private function readSocketWindow($fp, int $maxWaitMs, int $idleGapMs = 15): string
     {
         $raw = '';

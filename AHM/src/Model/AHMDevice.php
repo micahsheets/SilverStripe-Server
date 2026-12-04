@@ -7,6 +7,8 @@ use SilverStripe\Core\Validation\ValidationResult;
 use SilverStripe\Forms\CheckboxField;
 use SilverStripe\Forms\DropdownField;
 use SilverStripe\Forms\FieldList;
+use SilverStripe\Forms\GridField\GridField;
+use SilverStripe\Forms\GridField\GridFieldConfig_RecordEditor;
 use SilverStripe\Forms\HiddenField;
 use SilverStripe\Forms\LiteralField;
 use SilverStripe\Forms\NumericField;
@@ -33,25 +35,31 @@ class AHMDevice extends DataObject
         'GroupsConfig'      => 'Text',
         'SendsConfig'       => 'Text',
         'PresetsConfig'     => 'Text',
+        'PresetDisplayMode' => 'Varchar(20)',
         'DiscoveredCatalog' => 'Text',
         'Active'            => 'Boolean',
         'SortOrder'         => 'Int',
     ];
 
     private static array $defaults = [
-        'Port'          => 51325,
-        'DeviceModel'   => 'AHM-16',
-        'MidiChannel'   => 1,
-        'ZonesConfig'   => '',
-        'InputsConfig'  => '',
-        'GroupsConfig'  => '',
-        'SendsConfig'   => '',
-        'PresetsConfig' => '',
-        'Active'        => 1,
+        'Port'              => 51325,
+        'DeviceModel'       => 'AHM-16',
+        'MidiChannel'       => 1,
+        'ZonesConfig'       => '',
+        'InputsConfig'      => '',
+        'GroupsConfig'      => '',
+        'SendsConfig'       => '',
+        'PresetsConfig'     => '',
+        'PresetDisplayMode' => 'both',
+        'Active'            => 1,
     ];
 
     private static array $has_one = [
         'Location' => Location::class,
+    ];
+
+    private static array $has_many = [
+        'Snapshots' => AHMSnapshot::class,
     ];
 
     private static array $summary_fields = [
@@ -111,6 +119,18 @@ class AHMDevice extends DataObject
 
         $pickerHtml = $this->buildPickerHtml($pickerPayload);
 
+        $snapshotsField = $this->exists()
+            ? GridField::create(
+                'Snapshots',
+                'Stored Snapshots',
+                $this->Snapshots(),
+                GridFieldConfig_RecordEditor::create()
+            )
+            : LiteralField::create(
+                'SnapshotsSaveNotice',
+                '<p class="alert alert-info">Save this AHM processor first to view or manage stored snapshots.</p>'
+            );
+
         return FieldList::create(
             TabSet::create(
                 'Root',
@@ -137,7 +157,16 @@ class AHMDevice extends DataObject
                     HiddenField::create('InputsConfig'),
                     HiddenField::create('GroupsConfig'),
                     HiddenField::create('SendsConfig')
-                )
+                ),
+                Tab::create(
+                    'SnapshotsPresets',
+                    DropdownField::create('PresetDisplayMode', 'Panel Preset / Snapshot Display', [
+                        'presets'   => 'AHM Presets Only',
+                        'snapshots' => 'Stored Snapshots Only',
+                        'both'      => 'Both AHM Presets & Stored Snapshots',
+                    ]),
+                    $snapshotsField
+                )->setTitle('Snapshots & Presets')
             )
         );
     }

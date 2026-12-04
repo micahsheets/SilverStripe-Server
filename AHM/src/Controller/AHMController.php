@@ -3,6 +3,7 @@
 namespace App\AHM\Controller;
 
 use App\AHM\Model\AHMDevice;
+use App\AHM\Model\AHMSnapshot;
 use App\AHM\Service\AHMService;
 use App\Contract\TouchPanelModuleInterface;
 use App\Model\PanelSettings;
@@ -96,8 +97,14 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
                 'zones'      => $state['zones'],
                 'inputs'     => $state['inputs'],
                 'groups'     => $state['groups'],
-                'sends'      => $state['sends'],
-                'presets'    => $state['presets'],
+                'sends'             => $state['sends'],
+                'presets'           => $state['presets'],
+                'presetDisplayMode' => (string) ($dev->PresetDisplayMode ?: 'both'),
+                'snapshots'         => array_map(static fn(AHMSnapshot $snap): array => [
+                    'id'      => (int) $snap->ID,
+                    'title'   => (string) $snap->Title,
+                    'updated' => (string) $snap->LastEdited,
+                ], $dev->Snapshots()->toArray()),
             ];
         }
 
@@ -220,6 +227,56 @@ class AHMController extends Controller implements TouchPanelModuleInterface, Per
                     $presetNum = (int) $value;
                     $service->recallPreset($device, $presetNum);
                     $this->safeAudit('Audio_Control', "AHM Preset {$presetNum} on {$device->Title}", "Preset: {$presetNum}", true, '');
+                    return $this->jsonResponse(['success' => true]);
+
+                case 'snapshot_save':
+                    $snapId = (int) ($data['snapshot_id'] ?? 0);
+                    $title = trim((string) ($data['title'] ?? ''));
+                    if ($snapId > 0) {
+                        $snap = AHMSnapshot::get()->filter(['ID' => $snapId, 'DeviceID' => $device->ID])->first();
+                        if (!$snap) {
+                            return $this->jsonResponse(['success' => false, 'error' => 'Snapshot not found'], 404);
+                        }
+                        if ($title !== '') {
+                            $snap->Title = $title;
+                        }
+                    } else {
+                        if ($title === '') {
+                            return $this->jsonResponse(['success' => false, 'error' => 'Snapshot name is required'], 400);
+                        }
+                        $snap = AHMSnapshot::create();
+                        $snap->DeviceID = $device->ID;
+                        $snap->Title = $title;
+                    }
+                    $payload = $service->captureSnapshot($device);
+                    $snap->Payload = json_encode($payload);
+                    $snap->write();
+                    $this->safeAudit('Audio_Control', "AHM Snapshot saved: {$snap->Title} on {$device->Title}", "Snapshot ID: {$snap->ID}", true, '');
+                    return $this->jsonResponse(['success' => true, 'snapshot' => ['id' => (int) $snap->ID, 'title' => (string) $snap->Title]]);
+
+                case 'snapshot_recall':
+                    $snapId = (int) ($data['snapshot_id'] ?? 0);
+                    $snap = AHMSnapshot::get()->filter(['ID' => $snapId, 'DeviceID' => $device->ID])->first();
+                    if (!$snap) {
+                        return $this->jsonResponse(['success' => false, 'error' => 'Snapshot not found'], 404);
+                    }
+                    $payload = json_decode((string) $snap->Payload, true);
+                    if (!is_array($payload)) {
+                        return $this->jsonResponse(['success' => false, 'error' => 'Snapshot data is invalid'], 500);
+                    }
+                    $service->applySnapshot($device, $payload);
+                    $this->safeAudit('Audio_Control', "AHM Snapshot recalled: {$snap->Title} on {$device->Title}", "Snapshot ID: {$snap->ID}", true, '');
+                    return $this->jsonResponse(['success' => true]);
+
+                case 'snapshot_delete':
+                    $snapId = (int) ($data['snapshot_id'] ?? 0);
+                    $snap = AHMSnapshot::get()->filter(['ID' => $snapId, 'DeviceID' => $device->ID])->first();
+                    if (!$snap) {
+                        return $this->jsonResponse(['success' => false, 'error' => 'Snapshot not found'], 404);
+                    }
+                    $snapTitle = (string) $snap->Title;
+                    $snap->delete();
+                    $this->safeAudit('Audio_Control', "AHM Snapshot deleted: {$snapTitle} on {$device->Title}", "Snapshot ID: {$snapId}", true, '');
                     return $this->jsonResponse(['success' => true]);
 
                 default:

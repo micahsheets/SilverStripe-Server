@@ -6,7 +6,7 @@
     const deviceTabsEl = document.getElementById('ahmDeviceTabs');
     const connDot = document.getElementById('ahmConnectionDot');
 
-    const state = { devices: [], activeLocationId: '0', activeDeviceId: 0, activeSection: 'all', activePresetNum: 0, isDragging: false, lockUntil: 0, pollCount: 0 };
+    const state = { devices: [], activeLocationId: '0', activeDeviceId: 0, activeSection: 'all', activePresetNum: 0, activeSnapshotId: 0, isDragging: false, lockUntil: 0, pollCount: 0 };
 
     const showToast = (msg, isError = false) => {
         if (!toastEl) return;
@@ -18,8 +18,28 @@
     };
     const esc = (s) => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
     const formatDb = (db) => { const n = Number(db); return n <= -85 ? '-∞ dB' : (n > 0 ? '+' : '') + n.toFixed(1) + ' dB'; };
-    const percentToDb = (pct) => { const m = Math.round((Math.max(0, Math.min(100, pct)) / 100) * 127); return m <= 0 ? -90 : (m >= 107 ? ((m - 107) / 20) * 10 : ((m - 107) / 107) * 70); };
-
+    const ahmDbOffset = Number(window.AHM_DB_OFFSET || 0);
+    const calibratePanelDbToAhm = (panelDb) => {
+        const p = Number(panelDb);
+        if (!Number.isFinite(p) || p <= -85) return -90;
+        if (p <= -69.4) {
+            const ahm = -59.0 + ((p - (-69.4)) / (-58.9 - (-69.4))) * (-40.0 - (-59.0));
+            return Math.max(-90, ahm);
+        }
+        if (p <= -58.9) {
+            return -40.0 + ((p - (-58.9)) / (-1.3 - (-58.9))) * (0.0 - (-40.0));
+        }
+        if (p <= -1.3) {
+            return 0.0 + ((p - (-1.3)) / (10.0 - (-1.3))) * (10.0 - 0.0);
+        }
+        return Math.min(10.0, p);
+    };
+    const percentToDb = (pct) => {
+        const m = Math.round((Math.max(0, Math.min(100, pct)) / 100) * 127);
+        if (m <= 0) return -90;
+        const rawDb = m >= 107 ? ((m - 107) / 20) * 10 : ((m - 107) / 107) * 70;
+        return calibratePanelDbToAhm(rawDb);
+    };
     function applyAhmViewMode(mode) {
         const m = (mode === 'list') ? 'list' : 'grid';
         localStorage.setItem('ahm_view_mode', m);
@@ -51,12 +71,13 @@
     const getActiveDevice = () => { const v = getVisibleDevices(); return v.find(d => d.id === state.activeDeviceId) || v[0] || null; };
 
     function renderStripCard(item, targetType, badgePrefix) {
-        const isSend = targetType === 'send';
+        const isSend = targetType === 'send' || targetType === 'crosspoint' || (item.input !== undefined && item.zone !== undefined);
         const idAttr = isSend ? `data-send-key="${esc(item.key)}" data-input="${item.input}" data-zone="${item.zone}"` : `data-target-type="${targetType}" data-num="${item.num}"`;
-        const tagText = isSend ? `In ${item.input} → Zone ${item.zone}` : `${badgePrefix} ${item.num}`;
+        const fallbackLabel = isSend ? `In ${item.input} → Zone ${item.zone}` : `${badgePrefix} ${item.num}`;
+        const primaryLabel = (item.label && String(item.label).trim() !== '') ? String(item.label).trim() : fallbackLabel;
         return `<div class="ahm-strip-card" ${idAttr}>
             <div class="ahm-strip-top">
-                <div><div class="ahm-strip-tag">${esc(tagText)}</div><div class="ahm-strip-name">${esc(item.label)}</div></div>
+                <div class="ahm-strip-name">${esc(primaryLabel)}</div>
                 <div class="ahm-db-readout">${formatDb(item.db)}</div>
             </div>
             <div class="ahm-fader-row">
@@ -88,19 +109,61 @@
         state.activeDeviceId = dev.id;
         connDot.style.backgroundColor = dev.online ? '#22c55e' : '#ef4444';
 
-        const sections = [
-            { id: 'all', label: 'All Controls' },
-            { id: 'zones', label: `Zones (${dev.zones.length})` },
-            { id: 'inputs', label: `Inputs (${dev.inputs.length})` },
-            { id: 'groups', label: `Groups (${dev.groups.length})` },
-            { id: 'sends', label: `Zone Sends (${dev.sends.length})` }
-        ];
+        const xpoints = Array.isArray(dev.crosspoints) && dev.crosspoints.length
+            ? dev.crosspoints
+            : (Array.isArray(dev.sends) ? dev.sends : []);
+        const categorySections = [
+            { id: 'xpoints', label: `Crosspoints (${xpoints.length})`, count: xpoints.length },
+            { id: 'zones', label: `Zones (${dev.zones.length})`, count: dev.zones.length },
+            { id: 'inputs', label: `Input Sliders (${dev.inputs.length})`, count: dev.inputs.length },
+            { id: 'groups', label: `Groups (${dev.groups.length})`, count: dev.groups.length }
+        ].filter(s => s.count > 0);
+        const sections = categorySections.length > 1
+            ? [...categorySections, { id: 'all', label: 'All Controls' }]
+            : categorySections;
+        if (sections.length && !sections.some(s => s.id === state.activeSection)) {
+            state.activeSection = sections.some(s => s.id === 'all') ? 'all' : sections[0].id;
+        }
 
-        let html = `<div class="ahm-subtabs">${sections.map(s => `<button type="button" class="nav-pill ${state.activeSection === s.id ? 'active' : ''}" data-sec="${s.id}">${esc(s.label)}</button>`).join('')}</div>`;
+        let html = sections.length
+            ? `<div class="ahm-subtabs">${sections.map(s => `<button type="button" class="nav-pill ${state.activeSection === s.id ? 'active' : ''}" data-sec="${s.id}">${esc(s.label)}</button>`).join('')}</div>`
+            : '';
+        html += `<div class="ahm-controls" data-scrollable="1">`;
 
-        if (dev.presets?.length) {
-            html += `<div class="ahm-section-title">Presets / Scenes</div><div class="ahm-presets-grid">` +
+        const presetMode = dev.presetDisplayMode || 'both';
+        const showPresets = (presetMode === 'presets' || presetMode === 'both') && dev.presets?.length;
+        const showSnapshots = (presetMode === 'snapshots' || presetMode === 'both');
+        const snapshots = Array.isArray(dev.snapshots) ? dev.snapshots : [];
+
+        if (showPresets) {
+            html += `<div class="ahm-section-title">AHM Presets / Scenes</div><div class="ahm-presets-grid">` +
                 dev.presets.map(p => `<button type="button" class="ahm-preset-btn ${state.activePresetNum === p.num ? 'active' : ''}" data-preset="${p.num}" data-label="${esc(p.label)}"><div style="font-size:0.72rem; opacity:0.65;">PRESET ${p.num}</div><div>${esc(p.label)}</div></button>`).join('') + `</div>`;
+        }
+        if (showSnapshots) {
+            html += `<div class="ahm-section-title" style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+                <span>Stored Snapshots</span>
+                <button type="button" class="nav-pill" id="btnSaveAhmSnapshot" style="padding:5px 12px; font-size:0.78rem;">+ New Snapshot</button>
+            </div>`;
+            if (snapshots.length) {
+                html += `<div class="ahm-presets-grid">` + snapshots.map(s => `
+                    <div class="ahm-preset-btn ${state.activeSnapshotId === s.id ? 'active' : ''}" data-snapshot-recall="${s.id}" data-label="${esc(s.title)}" style="display:flex; flex-direction:column; gap:8px;">
+                        <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                            <div>
+                                <div style="font-size:0.72rem; opacity:0.65;">SNAPSHOT</div>
+                                <div>${esc(s.title)}</div>
+                            </div>
+                            <div style="display:flex; gap:4px;">
+                                <button type="button" class="nav-pill" data-snapshot-update="${s.id}" data-label="${esc(s.title)}" title="Overwrite with current mix" style="padding:3px 7px; font-size:0.7rem;">Save</button>
+                                <button type="button" class="nav-pill" data-snapshot-delete="${s.id}" data-label="${esc(s.title)}" title="Delete snapshot" style="padding:3px 7px; font-size:0.7rem; border-color:rgba(239,68,68,0.5); color:#f87171;">×</button>
+                            </div>
+                        </div>
+                    </div>`).join('') + `</div>`;
+            } else {
+                html += `<div style="font-size:0.85rem; opacity:0.65; margin-bottom:14px;">No stored snapshots yet. Adjust your mix and tap <strong>+ New Snapshot</strong>.</div>`;
+            }
+        }
+        if ((state.activeSection === 'all' || state.activeSection === 'xpoints') && xpoints.length) {
+            html += `<div class="ahm-section-title">Crosspoints (Input → Zone)</div><div class="ahm-strips-grid">${xpoints.map(xp => renderStripCard(xp, xp.kind || 'crosspoint', xp.badge || 'X-Point')).join('')}</div>`;
         }
         if ((state.activeSection === 'all' || state.activeSection === 'zones') && dev.zones.length) {
             html += `<div class="ahm-section-title">Zone Outputs</div><div class="ahm-strips-grid">${dev.zones.map(z => renderStripCard(z, 'zone', 'Zone')).join('')}</div>`;
@@ -109,12 +172,10 @@
             html += `<div class="ahm-section-title">Control Groups / DCAs</div><div class="ahm-strips-grid">${dev.groups.map(g => renderStripCard(g, 'group', 'Group')).join('')}</div>`;
         }
         if ((state.activeSection === 'all' || state.activeSection === 'inputs') && dev.inputs.length) {
-            html += `<div class="ahm-section-title">Input Channels</div><div class="ahm-strips-grid">${dev.inputs.map(i => renderStripCard(i, 'input', 'Input')).join('')}</div>`;
-        }
-        if ((state.activeSection === 'all' || state.activeSection === 'sends') && dev.sends.length) {
-            html += `<div class="ahm-section-title">Zone Source Sends</div><div class="ahm-strips-grid">${dev.sends.map(s => renderStripCard(s, 'send', 'Send')).join('')}</div>`;
+            html += `<div class="ahm-section-title">Input Channel Sliders</div><div class="ahm-strips-grid">${dev.inputs.map(i => renderStripCard(i, 'input', 'Input')).join('')}</div>`;
         }
 
+        html += `</div>`;
         workspaceEl.innerHTML = html;
 
         workspaceEl.querySelectorAll('[data-sec]').forEach(btn => btn.addEventListener('click', () => { state.activeSection = btn.dataset.sec; renderWorkspace(); }));
@@ -122,11 +183,65 @@
             const presetNum = parseInt(btn.dataset.preset, 10);
             state.lockUntil = Date.now() + 2000;
             state.activePresetNum = presetNum;
+            state.activeSnapshotId = 0;
             renderWorkspace();
             try {
                 await ahmPost({ device_id: dev.id, action: 'preset', value: presetNum });
                 showToast(`${dev.title}: Recalled "${btn.dataset.label}"`);
                 setTimeout(() => loadAhmStatus(true), 300);
+            } catch (e) { showToast(e.message, true); }
+        }));
+
+        workspaceEl.querySelector('#btnSaveAhmSnapshot')?.addEventListener('click', async () => {
+            const title = window.prompt('Enter a name for this snapshot:');
+            if (!title || !title.trim()) return;
+            state.lockUntil = Date.now() + 2000;
+            try {
+                const resp = await ahmPost({ device_id: dev.id, action: 'snapshot_save', title: title.trim() });
+                state.activeSnapshotId = resp.snapshot?.id || 0;
+                showToast(`${dev.title}: Saved snapshot "${title.trim()}"`);
+                state.lockUntil = 0;
+                await loadAhmStatus(false);
+            } catch (e) { showToast(e.message, true); }
+        });
+
+        workspaceEl.querySelectorAll('[data-snapshot-recall]').forEach(card => card.addEventListener('click', async () => {
+            const snapId = parseInt(card.dataset.snapshotRecall, 10);
+            state.lockUntil = Date.now() + 2500;
+            state.activeSnapshotId = snapId;
+            state.activePresetNum = 0;
+            renderWorkspace();
+            try {
+                await ahmPost({ device_id: dev.id, action: 'snapshot_recall', snapshot_id: snapId });
+                showToast(`${dev.title}: Recalled snapshot "${card.dataset.label}"`);
+                setTimeout(() => { state.lockUntil = 0; loadAhmStatus(false); }, 400);
+            } catch (e) { showToast(e.message, true); }
+        }));
+
+        workspaceEl.querySelectorAll('[data-snapshot-update]').forEach(btn => btn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const snapId = parseInt(btn.dataset.snapshotUpdate, 10);
+            if (!window.confirm(`Overwrite snapshot "${btn.dataset.label}" with the current AHM mix?`)) return;
+            state.lockUntil = Date.now() + 2000;
+            try {
+                await ahmPost({ device_id: dev.id, action: 'snapshot_save', snapshot_id: snapId });
+                showToast(`${dev.title}: Updated snapshot "${btn.dataset.label}"`);
+                state.lockUntil = 0;
+                await loadAhmStatus(false);
+            } catch (e) { showToast(e.message, true); }
+        }));
+
+        workspaceEl.querySelectorAll('[data-snapshot-delete]').forEach(btn => btn.addEventListener('click', async (ev) => {
+            ev.stopPropagation();
+            const snapId = parseInt(btn.dataset.snapshotDelete, 10);
+            if (!window.confirm(`Delete snapshot "${btn.dataset.label}"?`)) return;
+            state.lockUntil = Date.now() + 2000;
+            try {
+                await ahmPost({ device_id: dev.id, action: 'snapshot_delete', snapshot_id: snapId });
+                if (state.activeSnapshotId === snapId) state.activeSnapshotId = 0;
+                showToast(`${dev.title}: Deleted snapshot "${btn.dataset.label}"`);
+                state.lockUntil = 0;
+                await loadAhmStatus(false);
             } catch (e) { showToast(e.message, true); }
         }));
 
@@ -215,7 +330,7 @@
             if (state.isDragging || state.lockUntil > reqStartedAt) return;
             state.devices = data.devices || [];
             renderWorkspace();
-        } catch (e) { connDot.style.backgroundColor = '#ef4444'; }
+        } catch (e) { connDot.style.backgroundColor = '#ef4444'; showToast(e.message || 'AHM status error', true); }
     }
 
     document.querySelectorAll('.unified-room-tabs .room-tab').forEach(btn => btn.addEventListener('click', () => {
@@ -223,12 +338,6 @@
         document.querySelectorAll('.unified-room-tabs .room-tab').forEach(b => b.classList.toggle('active', b === btn));
         renderWorkspace();
     }));
-
-    document.getElementById('btnRefreshAhm')?.addEventListener('click', async () => {
-        state.lockUntil = 0;
-        await loadAhmStatus(true);
-        showToast('Resynced AHM levels, mutes & channel names');
-    });
 
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) loadAhmStatus(true);
