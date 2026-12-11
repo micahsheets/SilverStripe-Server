@@ -8,97 +8,117 @@ BASE_VERSION="${opt_version[2]:-1.0}"
 JULIAN_SUFFIX=$(date +%y%j-%H%M%S)
 VERSION="${BASE_VERSION}-${JULIAN_SUFFIX}"
 
-IGNORE_DIRS=("app" "public" "vendor" "silverstripe-cache" ".git" ".github" ".ddev" ".vscode" "node_modules" "patches" "dist" "scripts" "_reference")
+IGNORE_DIRS=("public" "vendor" "silverstripe-cache" ".git" ".github" ".ddev" ".vscode" "node_modules" "patches" "dist" "scripts" "_reference")
 
-AVAILABLE_MODULES=()
+AVAILABLE_TARGETS=()
+if [[ -d "app" ]]; then
+  AVAILABLE_TARGETS+=("app")
+fi
+
 for d in *(/); do
+  if [[ "$d" == "app" ]]; then
+    continue
+  fi
   if (( ! ${IGNORE_DIRS[(Ie)$d]} )) && [[ -f "$d/_config.php" ]]; then
-    AVAILABLE_MODULES+=("$d")
+    AVAILABLE_TARGETS+=("$d")
   fi
 done
 
 if (( $# > 0 )); then
   if [[ "$1" == "all" ]]; then
-    SELECTED_MODULES=("${AVAILABLE_MODULES[@]}")
+    SELECTED_TARGETS=("${AVAILABLE_TARGETS[@]}")
   elif [[ "$1" == "none" ]]; then
-    SELECTED_MODULES=()
+    SELECTED_TARGETS=()
   else
-    SELECTED_MODULES=("$@")
+    SELECTED_TARGETS=("$@")
   fi
 else
   echo "Building patch version: $VERSION"
-  if (( ${#AVAILABLE_MODULES} > 0 )); then
-    echo "Available top-level modules:"
-    for i in {1..${#AVAILABLE_MODULES}}; do
-      echo "  [$i] ${AVAILABLE_MODULES[$i]}"
+  if (( ${#AVAILABLE_TARGETS} > 0 )); then
+    echo "Available targets (app and modules):"
+    for i in {1..${#AVAILABLE_TARGETS}}; do
+      echo "  [$i] ${AVAILABLE_TARGETS[$i]}"
     done
     echo ""
-    read "CHOICES?Enter module numbers separated by spaces (or 'all' / 'none'): "
+    read "CHOICES?Enter target numbers separated by spaces (or 'all' / 'none'): "
   else
     CHOICES="none"
   fi
 
-  SELECTED_MODULES=()
+  SELECTED_TARGETS=()
   if [[ "$CHOICES" == "all" ]]; then
-    SELECTED_MODULES=("${AVAILABLE_MODULES[@]}")
+    SELECTED_TARGETS=("${AVAILABLE_TARGETS[@]}")
   elif [[ "$CHOICES" != "none" && -n "$CHOICES" ]]; then
     for idx in ${=CHOICES}; do
-      if [[ -n "${AVAILABLE_MODULES[$idx]}" ]]; then
-        SELECTED_MODULES+=("${AVAILABLE_MODULES[$idx]}")
+      if [[ -n "${AVAILABLE_TARGETS[$idx]}" ]]; then
+        SELECTED_TARGETS+=("${AVAILABLE_TARGETS[$idx]}")
       fi
     done
   fi
 fi
 
-for mod in "${SELECTED_MODULES[@]}"; do
-  if [[ ! -d "$mod" ]]; then
-    echo "Error: Module folder '$mod' does not exist in $PWD"
+for target in "${SELECTED_TARGETS[@]}"; do
+  if [[ ! -d "$target" ]]; then
+    echo "Error: Target folder '$target' does not exist in $PWD"
     exit 1
   fi
 done
 
 mkdir -p patches
-OUT="patches/av-panel-patch-${VERSION}.zip"
-TMP_DIR=$(mktemp -d)
+STAGE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/patch-stage.XXXXXX")
+trap 'rm -rf "$STAGE_DIR"' EXIT
 
-QUOTED_MODULES=()
-for mod in "${SELECTED_MODULES[@]}"; do
-  QUOTED_MODULES+=("\"${mod}\"")
-done
-MODULES_JSON="[${(j:, :)QUOTED_MODULES}]"
-
-MANIFEST_CONTENT=$(printf '{\n  "target": "av-touchpanel",\n  "version": "%s",\n  "modules": %s,\n  "created": "%s"\n}\n' \
-  "$VERSION" "$MODULES_JSON" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
-
-printf '%s\n' "$MANIFEST_CONTENT" > "$TMP_DIR/manifest.json"
-printf '%s\n' "$MANIFEST_CONTENT" > app/patch-manifest.json
-
-# Dereference symlinks (-L) so public/_resources copies real files, never Mac symlinks
-rsync -aL --exclude='.DS_Store' app/ "$TMP_DIR/app/"
-cp composer.json composer.lock "$TMP_DIR/"
-rsync -aL --copy-unsafe-links --exclude='.DS_Store' --exclude='assets/' public/ "$TMP_DIR/public/" || true
-
-for mod in "${SELECTED_MODULES[@]}"; do
-  rsync -aL --exclude='.DS_Store' --exclude='.git/' "${mod}/" "$TMP_DIR/${mod}/"
+for target in "${SELECTED_TARGETS[@]}"; do
+  ditto -X --noextattr --noqtn "$target" "$STAGE_DIR/$target"
 done
 
-POST_SCRIPT="${opt_script[2]:-}"
-if [[ -n "$POST_SCRIPT" ]]; then
-  if [[ ! -f "$POST_SCRIPT" ]]; then
-    echo "Error: Post-install script '$POST_SCRIPT' not found"
-    exit 1
-  fi
-  if [[ "$POST_SCRIPT" == *.php ]]; then
-    cp "$POST_SCRIPT" "$TMP_DIR/patch-post-install.php"
-  else
-    cp "$POST_SCRIPT" "$TMP_DIR/patch-post-install.sh"
-  fi
-fi
+rm -f "$STAGE_DIR/app/patch-manifest.json"
 
-(cd "$TMP_DIR" && zip -rq "$OLDPWD/$OUT" .)
-rm -rf "$TMP_DIR"
+CREATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+SCRIPT_VAL="${opt_script[2]:-}"
 
-echo ""
-echo "Created patch bundle: $OUT"
-echo "Verified manifest.json:"
-unzip -p "$OUT" manifest.json
+{
+  printf '{\n'
+  printf '  "target": "av-touchpanel",\n'
+  printf '  "version": "%s",\n' "$VERSION"
+  printf '  "base_version": "%s",\n' "$BASE_VERSION"
+  printf '  "created_at": "%s",\n' "$CREATED_AT"
+  if [[ -n "$SCRIPT_VAL" ]]; then
+    printf '  "script": "%s",\n' "$SCRIPT_VAL"
+  fi
+  printf '  "modules": ['
+  first=1
+  for target in "${SELECTED_TARGETS[@]}"; do
+    if (( first )); then
+      first=0
+    else
+      printf ', '
+    fi
+    printf '"%s"' "$target"
+  done
+  printf '],\n'
+  printf '  "files": ['
+  first=1
+  if (( ${#SELECTED_TARGETS} > 0 )); then
+    while IFS= read -r rel_file; do
+      if (( first )); then
+        first=0
+      else
+        printf ', '
+      fi
+      printf '"%s"' "$rel_file"
+    done < <(cd "$STAGE_DIR" && find "${SELECTED_TARGETS[@]}" -type f ! -name '.DS_Store' | sort)
+  fi
+  printf ']\n'
+  printf '}\n'
+} > "$STAGE_DIR/manifest.json"
+
+ZIP_PATH="$PWD/patches/patch-${VERSION}.zip"
+rm -f "$ZIP_PATH"
+(
+  cd "$STAGE_DIR"
+  zip -rq "$ZIP_PATH" manifest.json "${SELECTED_TARGETS[@]}" -x "*.DS_Store" -x "__MACOSX/*"
+)
+
+echo "Created $ZIP_PATH"
+unzip -p "$ZIP_PATH" manifest.json

@@ -3,6 +3,8 @@
 namespace App\Extensions;
 
 use SilverStripe\Core\Extension;
+use SilverStripe\Forms\CompositeField;
+use SilverStripe\Forms\FieldList;
 use SilverStripe\Forms\Form;
 use SilverStripe\Forms\GridField\GridField;
 use SilverStripe\Forms\GridField\GridFieldDataColumns;
@@ -19,11 +21,7 @@ class OrderableModelAdminExtension extends Extension
 
         $schema = DataObject::getSchema();
 
-        foreach ($form->Fields()->dataFields() as $field) {
-            if (!$field instanceof GridField) {
-                continue;
-            }
-
+        foreach ($this->collectGridFields($form->Fields()) as $field) {
             $modelClass = $field->getModelClass();
             if (!$modelClass || !$schema->databaseField($modelClass, 'SortOrder')) {
                 continue;
@@ -43,5 +41,25 @@ class OrderableModelAdminExtension extends Extension
                 }
             }
         }
+    }
+
+    /**
+     * @return GridField[]
+     */
+    private function collectGridFields(FieldList $fields): array
+    {
+        $grids = [];
+
+        foreach ($fields as $field) {
+            if ($field instanceof GridField) {
+                $grids[] = $field;
+            } elseif ($field instanceof CompositeField) {
+                foreach ($this->collectGridFields($field->FieldList()) as $nested) {
+                    $grids[] = $nested;
+                }
+            }
+        }
+
+        return $grids;
     }
 }

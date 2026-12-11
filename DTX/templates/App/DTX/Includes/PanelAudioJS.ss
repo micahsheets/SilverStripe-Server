@@ -8,6 +8,8 @@
     const refreshBtn = document.getElementById('btn-refresh-dtx');
 
     let activeDeviceId = null;
+    const activePresetByDevice = {};
+    const presetsByDevice = {};
 
     function showToast(msg, isError = false) {
         if (!toastEl) return;
@@ -49,6 +51,74 @@
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;')
             .replace(/"/g, '&quot;');
+    }
+
+    function renderDevicePresets(card, deviceId, presets) {
+        let presetsWrap = card.querySelector('[data-presets-container]');
+        if (!presetsWrap) {
+            presetsWrap = document.createElement('div');
+            presetsWrap.setAttribute('data-presets-container', '1');
+            presetsWrap.style.cssText = 'margin-bottom:14px;';
+            const channelsContainer = card.querySelector('[data-channels-container]');
+            if (channelsContainer && channelsContainer.parentElement) {
+                channelsContainer.parentElement.insertBefore(presetsWrap, channelsContainer);
+            } else {
+                card.appendChild(presetsWrap);
+            }
+        }
+
+        if (!Array.isArray(presets) || presets.length === 0) {
+            presetsWrap.innerHTML = '';
+            presetsWrap.style.display = 'none';
+            return;
+        }
+
+        presetsWrap.style.display = '';
+        const activeNum = parseInt(activePresetByDevice[deviceId] || 0, 10);
+
+        const buttonsHtml = presets.map(p => {
+            const num = parseInt(p.num ?? p, 10);
+            const rawLabel = (p.label !== undefined && p.label !== null) ? String(p.label).trim() : '';
+            const defaultLabel = `Preset ${num}`;
+            const hasCustomLabel = rawLabel !== '' && rawLabel.toLowerCase() !== defaultLabel.toLowerCase();
+            const displayText = hasCustomLabel ? rawLabel : defaultLabel;
+            const isActive = activeNum === num;
+
+            return `
+                <button type="button"
+                    class="nav-pill dtx-preset-btn ${isActive ? 'active' : ''}"
+                    data-preset="${num}"
+                    data-label="${escapeHtml(displayText)}"
+                    style="padding:10px 14px; border-radius:12px; font-weight:700;">
+                    <span>${escapeHtml(displayText)}</span>
+                </button>
+            `;
+        }).join('');
+
+        presetsWrap.innerHTML = `
+            <div style="font-size:0.8rem; text-transform:uppercase; letter-spacing:0.06em; opacity:0.75; font-weight:800; margin-bottom:8px;">DTX Presets</div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px;">${buttonsHtml}</div>
+        `;
+
+        presetsWrap.querySelectorAll('.dtx-preset-btn').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const presetNum = parseInt(btn.dataset.preset, 10);
+                const presetLabel = btn.dataset.label || `Preset ${presetNum}`;
+                activePresetByDevice[deviceId] = presetNum;
+                renderDevicePresets(card, deviceId, presetsByDevice[deviceId] || presets);
+
+                try {
+                    await apiPost({
+                        action: 'preset',
+                        device_id: deviceId,
+                        value: presetNum,
+                    });
+                    showToast(`Recalled "${presetLabel}"`);
+                } catch (err) {
+                    showToast(err.message, true);
+                }
+            });
+        });
     }
 
     function renderDeviceChannels(card, channels) {
@@ -165,6 +235,8 @@
             if (metaEl) {
                 metaEl.textContent = `${baseMeta} — ${resp.online ? 'Connected' : 'Offline (Model Defaults)'}`;
             }
+            presetsByDevice[deviceId] = Array.isArray(resp.presets) ? resp.presets : [];
+            renderDevicePresets(card, deviceId, presetsByDevice[deviceId]);
             renderDeviceChannels(card, resp.channels || []);
             if (!silent) {
                 showToast(resp.online ? 'Channels synced from DTX' : 'DTX offline — loaded model channels');

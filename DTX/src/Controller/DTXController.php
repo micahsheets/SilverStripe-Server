@@ -64,7 +64,7 @@ class DTXController extends Controller implements TouchPanelModuleInterface, Per
             self::PERM_ACCESS => [
                 'name' => 'Access Aurora DTX Audio Control',
                 'category' => 'AV & Control System',
-                'help' => 'Allows viewing and adjusting Aurora DTX DSP audio levels, mutes, and zones.',
+                'help' => 'Allows viewing and adjusting Aurora DTX DSP audio levels, mutes, presets, and zones.',
             ],
         ];
     }
@@ -127,12 +127,13 @@ class DTXController extends Controller implements TouchPanelModuleInterface, Per
             switch ($action) {
                 case 'state':
                 case 'getstate':
-                    $state = $service->getDeviceState((string) ($device->DeviceModel ?: 'DTX-44'));
+                    $state = $service->getDeviceState((string) ($device->DeviceModel ?: 'DTX-44'), $device);
                     return $this->jsonResponse([
                         'success' => true,
                         'online' => $state['online'],
                         'model' => $state['model'],
                         'channels' => $state['channels'],
+                        'presets' => $state['presets'] ?? [],
                     ]);
 
                 case 'volume':
@@ -141,30 +142,31 @@ class DTXController extends Controller implements TouchPanelModuleInterface, Per
                     $sliderVal = (float) $value;
                     $service->setChannelVolume($channel, $sliderVal);
                     $db = round(DTXAudioService::sliderToDecibels($sliderVal), 1);
-                    $this->extend('onPanelAudit', 'Audio_Control', "DTX volume on {$device->Title}", "Channel: {$channel}, Value: {$sliderVal}% ({$db} dB)", true, '');
+                    $this->extend('onPanelAudit', 'Audio_Control', "DTX volume on {$device->Title}", "Channel: {$channel}, Value: {$sliderVal}% ({$db} dB)", true, null, $device);
                     return $this->jsonResponse(['success' => true, 'db' => $db]);
 
                 case 'mute':
                     $muteBool = ($value === null) ? true : filter_var($value, FILTER_VALIDATE_BOOLEAN);
                     $service->setChannelMute($channel, $muteBool);
-                    $this->extend('onPanelAudit', 'Audio_Control', "DTX mute on {$device->Title}", "Channel: {$channel}, Muted: " . ($muteBool ? 'Yes' : 'No'), true, '');
+                    $this->extend('onPanelAudit', 'Audio_Control', "DTX mute on {$device->Title}", "Channel: {$channel}, Muted: " . ($muteBool ? 'Yes' : 'No'), true, null, $device);
                     return $this->jsonResponse(['success' => true, 'muted' => $muteBool]);
 
                 case 'unmute':
                     $service->setChannelMute($channel, false);
-                    $this->extend('onPanelAudit', 'Audio_Control', "DTX unmute on {$device->Title}", "Channel: {$channel}, Muted: No", true, '');
+                    $this->extend('onPanelAudit', 'Audio_Control', "DTX unmute on {$device->Title}", "Channel: {$channel}, Muted: No", true, null, $device);
                     return $this->jsonResponse(['success' => true, 'muted' => false]);
 
                 case 'preset':
-                    $service->recallPreset((int) $value);
-                    $this->extend('onPanelAudit', 'Audio_Control', "DTX preset on {$device->Title}", "Preset: {$value}", true, '');
-                    return $this->jsonResponse(['success' => true]);
+                    $presetNum = max(1, min(16, (int) $value));
+                    $service->recallPreset($presetNum);
+                    $this->extend('onPanelAudit', 'Audio_Control', "DTX preset on {$device->Title}", "Preset: {$presetNum}", true, null, $device);
+                    return $this->jsonResponse(['success' => true, 'preset' => $presetNum]);
 
                 default:
                     throw new Exception("Unsupported DTX action: {$action}");
             }
         } catch (Throwable $e) {
-            $this->extend('onPanelAudit', 'Audio_Control', "DTX {$action} failed on {$device->Title}", "Channel: {$channel}, Value: {$value}", false, $e->getMessage());
+            $this->extend('onPanelAudit', 'Audio_Control', "DTX {$action} failed on {$device->Title}", "Channel: {$channel}, Value: {$value}", false, $e->getMessage(), $device);
 
             return $this->jsonResponse([
                 'success' => false,

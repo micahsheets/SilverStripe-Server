@@ -2,6 +2,7 @@
 
 namespace App\DTX\Service;
 
+use App\DTX\Model\DTXDevice;
 use Exception;
 use SilverStripe\Core\Extensible;
 
@@ -12,6 +13,7 @@ class DTXAudioService
     private const MIN_DB = -72.0;
     private const MAX_DB = 12.0;
     private const CURVE = 5.0; // From idc.js curve mapping
+    private const MAX_PRESETS = 16;
 
     // Aurora DTX Protocol Message Types
     private const MSG_SET_PARAM = 0x21;
@@ -50,10 +52,25 @@ class DTXAudioService
     }
 
     /**
-     * Queries the Aurora DTX device for live channel labels, gain levels, and mute states.
+     * Returns the configured DTX presets (1..16) for a device.
+     *
+     * @return array<int, array{num: int, label: string}>
+     */
+    public function getConfiguredPresets(?DTXDevice $device = null): array
+    {
+        if ($device !== null && method_exists($device, 'getSelectedPresets')) {
+            return $device->getSelectedPresets();
+        }
+
+        return [];
+    }
+
+    /**
+     * Queries the Aurora DTX device for live channel labels, gain levels, and mute states,
+     * and includes configured presets for the device.
      * Falls back cleanly to the device model's channel map (DTX-44 = 4x4, DTX-88 = 8x8) if offline.
      */
-    public function getDeviceState(string $deviceModel = 'DTX-44'): array
+    public function getDeviceState(string $deviceModel = 'DTX-44', ?DTXDevice $device = null): array
     {
         $channelCount = match (strtoupper(trim($deviceModel))) { 'DTX-64' => 64, 'DTX-32' => 32, 'DTX-88' => 8, default => (stripos($deviceModel, '64') !== false ? 64 : (stripos($deviceModel, '32') !== false ? 32 : (stripos($deviceModel, '88') !== false ? 8 : 4))) };
         $channels = [];
@@ -129,6 +146,7 @@ class DTXAudioService
             'online'   => $online,
             'model'    => $deviceModel,
             'channels' => array_values($channels),
+            'presets'  => $this->getConfiguredPresets($device),
         ];
     }
 
@@ -198,11 +216,13 @@ class DTXAudioService
     }
 
     /**
-     * Triggers a preset recall on the DTX hardware
+     * Triggers a preset recall (slots 1..16) on the DTX hardware
      */
     public function recallPreset(int $presetId): bool
     {
-        return $this->sendBinaryUDP(self::MSG_SET_PRESET, 0x0000, 0x0000, $presetId);
+        $slot = max(1, min(self::MAX_PRESETS, $presetId));
+
+        return $this->sendBinaryUDP(self::MSG_SET_PRESET, 0x0000, 0x0000, $slot);
     }
 
     private function queryAsciiStatus(): string
